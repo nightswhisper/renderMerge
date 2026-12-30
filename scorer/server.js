@@ -206,7 +206,7 @@ async function main() {
         .slice(0, Number(u.searchParams.get("n")) || 140).map(([name, s]) => ({ name, ...s })) });
     }
     send({ ok: true, watched: watched.size, live: live.size, days: +days.toFixed(1) });
-  }).listen(env.PORT || 3000);
+  }).listen(env.PORT || 3000, "127.0.0.1");
 }
 process.once("SIGTERM", () => save().finally(() => process.exit(0)));
 main().catch((e) => { console.error("startup failed:", e.message); process.exit(1); });

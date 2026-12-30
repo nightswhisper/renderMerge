@@ -160,9 +160,9 @@ function createPool(databaseUrl) {
     connectionString: raw,
     max: 4,
     ssl: raw ? { rejectUnauthorized: false } : false,
+    options: "-c timezone=UTC",
   });
   pool.on("error", (err) => console.error("pricer db", err.message));
-  pool.on("connect", (client) => { client.query("SET TIME ZONE 'UTC'").catch(() => {}); });
 
   async function query(sql, params) {
     const list = params || [];

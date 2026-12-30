@@ -268,7 +268,7 @@ async function main() {
     maxBuyShare: Number(process.env.MAX_BUY_SHARE) || 0.2,
   });
   const port = Number(process.env.PORT) || 3000;
-  app.server.listen(port, () => console.log("fleet manager listening on " + port));
+  app.server.listen(port, "127.0.0.1", () => console.log("fleet manager listening on " + port));
 }
 
 if (require.main === module) main().catch((err) => { console.error(err.message); process.exit(1); });

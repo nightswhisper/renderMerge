@@ -226,19 +226,94 @@ async function insertBatches(client, table, cols, rows) {
   }
 }
 
+function readRow(sql, i) {
+  if (sql[i] !== "(") return null;
+  i += 1;
+  const row = [];
+  while (i < sql.length) {
+    while (sql[i] === " " || sql[i] === "\n" || sql[i] === "\r" || sql[i] === "\t") i += 1;
+    if (sql[i] === ")") return { row, next: i + 1 };
+    if (sql.startsWith("NULL", i) && !/[A-Za-z0-9_]/.test(sql[i + 4] || "")) {
+      row.push(null);
+      i += 4;
+    } else if (sql[i] === "'") {
+      i += 1;
+      let value = "";
+      while (i < sql.length) {
+        if (sql[i] === "\\") {
+          const next = sql[i + 1];
+          if (next === "n") value += "\n";
+          else if (next === "r") value += "\r";
+          else if (next === "t") value += "\t";
+          else if (next === "0") value += "\0";
+          else value += next;
+          i += 2;
+        } else if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { value += "'"; i += 2; }
+          else { i += 1; break; }
+        } else {
+          value += sql[i];
+          i += 1;
+        }
+      }
+      row.push(value);
+    } else {
+      let j = i;
+      while (j < sql.length && sql[j] !== "," && sql[j] !== ")") j += 1;
+      const token = sql.slice(i, j).trim();
+      row.push(token === "" ? null : token);
+      i = j;
+    }
+    while (sql[i] === " " || sql[i] === "\n" || sql[i] === "\r") i += 1;
+    if (sql[i] === ",") i += 1;
+  }
+  return { row, next: i };
+}
+
 async function loadFile(client, file, table) {
   const sql = fs.readFileSync(file, "utf8");
-  const rows = parseRows(sql);
   const cols = TABLES[table];
-  console.log(table, "parsed", rows.length);
-  if (!rows.length) return;
-  const bad = rows.find((row) => row.length !== cols.length);
-  if (bad) throw new Error(table + " width " + bad.length + " expected " + cols.length + " sample " + JSON.stringify(bad).slice(0, 200));
+  let parsed = 0;
+  let stored = 0;
   await client.query("BEGIN");
-  await insertBatches(client, table, cols, rows);
+  let search = 0;
+  while (search < sql.length) {
+    const insertAt = sql.indexOf("INSERT INTO", search);
+    if (insertAt < 0) break;
+    let i = sql.indexOf("VALUES", insertAt);
+    if (i < 0) break;
+    i = sql.indexOf("(", i);
+    const batch = [];
+    while (i >= 0 && i < sql.length) {
+      if (sql[i] !== "(") {
+        if (sql[i] === ";") break;
+        i += 1;
+        continue;
+      }
+      const got = readRow(sql, i);
+      if (!got) break;
+      if (got.row.length !== cols.length) {
+        throw new Error(table + " width " + got.row.length + " expected " + cols.length);
+      }
+      batch.push(got.row);
+      parsed += 1;
+      i = got.next;
+      while (i < sql.length && sql[i] !== "(" && sql[i] !== ";") i += 1;
+      if (batch.length >= 400) {
+        await insertBatches(client, table, cols, batch.splice(0));
+        stored += 400;
+        if (stored % 20000 === 0) console.log(table, "inserted", stored);
+      }
+      if (sql[i] !== "(") break;
+    }
+    if (batch.length) {
+      await insertBatches(client, table, cols, batch);
+      stored += batch.length;
+    }
+    search = Math.max(i, insertAt + 1);
+  }
   await client.query("COMMIT");
-  const count = await client.query("SELECT COUNT(*)::int AS n FROM " + table);
-  console.log(table, "stored", count.rows[0].n);
+  console.log(table, "parsed", parsed, "stored", stored);
 }
 
 async function main() {
@@ -252,6 +327,15 @@ async function main() {
   await client.connect();
   const before = await client.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1");
   console.log("tables before:", before.rows.map((row) => row.tablename).join(", ") || "(none)");
+  const exists = await client.query("SELECT to_regclass('public.itemsinfo') AS t");
+  if (exists.rows[0].t) {
+    const count = await client.query("SELECT COUNT(*)::int AS n FROM itemsinfo");
+    if (count.rows[0].n > 0) {
+      console.log("itemsinfo already has " + count.rows[0].n + " rows, dump skipped");
+      await client.end();
+      return;
+    }
+  }
   await client.query(SCHEMA);
   const files = {
     itemsinfo: "tf2items_itemsinfo.sql",

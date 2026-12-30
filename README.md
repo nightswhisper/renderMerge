@@ -4,7 +4,7 @@ One Render service. Four programs, unchanged except the pricer now uses Aiven Po
 
 | Path | Program |
 |---|---|
-| `/health` | Keep-alive |
+| `/health` | Keep-alive (`loading: true` while the dump is going in) |
 | `/api/classifieds/listings/snapshot` | Middleman |
 | `/score`, `/top` | Scorer |
 | `/prices`, `/reassign`, `/plan` | Fleet manager |
@@ -27,3 +27,9 @@ DATABASE_URL="postgres://..." node scripts/load-dump.js /path/to/Dump20261229dec
 ```
 
 There is no live price socket yet.
+
+The pricer asks the middleman in this same service (`http://127.0.0.1:4101/...`). PriceDB calls go straight to pricedb.io.
+
+One feeder holds the only backpack.tf events socket and feeds the middleman and the scorer. backpack.tf allows one socket per IP.
+
+On first boot, if `itemsinfo` is missing or empty, the service loads the bundled December 29 dump, then starts the four programs. A later boot skips the load. `/health` answers the whole time.

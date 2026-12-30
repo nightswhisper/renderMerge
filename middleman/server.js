@@ -30,7 +30,7 @@ const { Pool } = require("pg");
 
 const PORT = process.env.PORT || 10000;
 const BPTF_TOKEN = process.env.BPTF_TOKEN || "";
-const WS_URL = "wss://ws.backpack.tf/events";
+const WS_URL = process.env.WS_URL || "wss://ws.backpack.tf/events";
 const SNAPSHOT_URL = "https://backpack.tf/api/classifieds/listings/snapshot";
 
 const SEEDS_PER_MINUTE = 6;
@@ -547,7 +547,7 @@ initDb()
     connect();
     setInterval(refreshOne, SEED_WINDOW_MS / REFRESHES_PER_MINUTE);
     setInterval(flush, FLUSH_SECONDS * 1000);
-    app.listen(PORT, () => {
+    app.listen(PORT, "127.0.0.1", () => {
       console.log("snapshot proxy listening on", PORT, "(database cache + 6/min seed limit)");
     });
   })
