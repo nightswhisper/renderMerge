@@ -1,0 +1,6 @@
+node_modules/
+.env
+components/*/node_modules/
+components/middleman/
+components/scorer/
+logs/
