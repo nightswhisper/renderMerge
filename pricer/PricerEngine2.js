@@ -2,10 +2,13 @@ const pricerLib = require("./priceChecker");
 const { priceOne, onGrid, trustBook, pricedbBuyCap, opportunityScore, dailyMarketSnapshot } = require("./lib/price");
 const { isOwn } = require("./ownBots");
 const { ensureKillstreakSchema, priceKillstreakItem, markKillstreakError, isKillstreakItem } = require("./lib/killstreakPath");
-const Sql = require("./pgPool");
+const Sql = require("./lib/pgpool");
 const { createHash } = require("crypto");
 
-const pool = Sql;
+const pool = Sql.createPool({
+    connectionString: process.env.DATABASE_URL,
+    timezone: "Z",
+});
 
 const sleep = (time) => new Promise((resolve) => setTimeout(resolve, time));
 
@@ -34,10 +37,10 @@ async function ensureDailyHistoryTable() {
         sell_listing_count INT NOT NULL DEFAULT 0,
         sell_trader_count INT NOT NULL DEFAULT 0,
         sell_samples INT NOT NULL DEFAULT 0,
-        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (sku, history_date)
-        )`);
-        await pool.query("CREATE INDEX IF NOT EXISTS idx_market_history_date ON market_history_daily (history_date)");
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (sku, history_date),
+        KEY idx_market_history_date (history_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
         dailyHistoryReady = true;
         return true;
     } catch (err) {
@@ -78,25 +81,27 @@ async function saveDailyHistory(sku, snapshot) {
                  buy_cluster_ref, buy_best_ref, buy_listing_count, buy_trader_count, buy_samples,
                  sell_cluster_ref, sell_best_ref, sell_listing_count, sell_trader_count, sell_samples)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (sku, history_date) DO UPDATE SET
-                buy_cluster_ref = CASE WHEN EXCLUDED.buy_cluster_ref > 0
-                    THEN CASE WHEN market_history_daily.buy_samples > 0
-                        THEN ((market_history_daily.buy_cluster_ref * market_history_daily.buy_samples) + EXCLUDED.buy_cluster_ref) / (market_history_daily.buy_samples + 1)
-                        ELSE EXCLUDED.buy_cluster_ref END
-                    ELSE market_history_daily.buy_cluster_ref END,
-                buy_best_ref = CASE WHEN EXCLUDED.buy_cluster_ref > 0 THEN GREATEST(market_history_daily.buy_best_ref, EXCLUDED.buy_best_ref) ELSE market_history_daily.buy_best_ref END,
-                buy_listing_count = CASE WHEN EXCLUDED.buy_cluster_ref > 0 THEN GREATEST(market_history_daily.buy_listing_count, EXCLUDED.buy_listing_count) ELSE market_history_daily.buy_listing_count END,
-                buy_trader_count = CASE WHEN EXCLUDED.buy_cluster_ref > 0 THEN GREATEST(market_history_daily.buy_trader_count, EXCLUDED.buy_trader_count) ELSE market_history_daily.buy_trader_count END,
-                buy_samples = market_history_daily.buy_samples + CASE WHEN EXCLUDED.buy_cluster_ref > 0 THEN 1 ELSE 0 END,
-                sell_cluster_ref = CASE WHEN EXCLUDED.sell_cluster_ref > 0
-                    THEN CASE WHEN market_history_daily.sell_samples > 0
-                        THEN ((market_history_daily.sell_cluster_ref * market_history_daily.sell_samples) + EXCLUDED.sell_cluster_ref) / (market_history_daily.sell_samples + 1)
-                        ELSE EXCLUDED.sell_cluster_ref END
-                    ELSE market_history_daily.sell_cluster_ref END,
-                sell_best_ref = CASE WHEN EXCLUDED.sell_cluster_ref > 0 THEN CASE WHEN market_history_daily.sell_best_ref = 0 THEN EXCLUDED.sell_best_ref ELSE LEAST(market_history_daily.sell_best_ref, EXCLUDED.sell_best_ref) END ELSE market_history_daily.sell_best_ref END,
-                sell_listing_count = CASE WHEN EXCLUDED.sell_cluster_ref > 0 THEN GREATEST(market_history_daily.sell_listing_count, EXCLUDED.sell_listing_count) ELSE market_history_daily.sell_listing_count END,
-                sell_trader_count = CASE WHEN EXCLUDED.sell_cluster_ref > 0 THEN GREATEST(market_history_daily.sell_trader_count, EXCLUDED.sell_trader_count) ELSE market_history_daily.sell_trader_count END,
-                sell_samples = market_history_daily.sell_samples + CASE WHEN EXCLUDED.sell_cluster_ref > 0 THEN 1 ELSE 0 END`,
+             ON DUPLICATE KEY UPDATE
+                buy_cluster_ref = CASE WHEN VALUES(buy_cluster_ref) > 0
+                    THEN CASE WHEN buy_samples > 0
+                        THEN ((buy_cluster_ref * buy_samples) + VALUES(buy_cluster_ref)) / (buy_samples + 1)
+                        ELSE VALUES(buy_cluster_ref) END
+                    ELSE buy_cluster_ref END,
+                buy_best_ref = IF(VALUES(buy_cluster_ref) > 0, GREATEST(buy_best_ref, VALUES(buy_best_ref)), buy_best_ref),
+                buy_listing_count = IF(VALUES(buy_cluster_ref) > 0, GREATEST(buy_listing_count, VALUES(buy_listing_count)), buy_listing_count),
+                buy_trader_count = IF(VALUES(buy_cluster_ref) > 0, GREATEST(buy_trader_count, VALUES(buy_trader_count)), buy_trader_count),
+                buy_samples = buy_samples + IF(VALUES(buy_cluster_ref) > 0, 1, 0),
+                sell_cluster_ref = CASE WHEN VALUES(sell_cluster_ref) > 0
+                    THEN CASE WHEN sell_samples > 0
+                        THEN ((sell_cluster_ref * sell_samples) + VALUES(sell_cluster_ref)) / (sell_samples + 1)
+                        ELSE VALUES(sell_cluster_ref) END
+                    ELSE sell_cluster_ref END,
+                sell_best_ref = IF(VALUES(sell_cluster_ref) > 0,
+                    CASE WHEN sell_best_ref = 0 THEN VALUES(sell_best_ref) ELSE LEAST(sell_best_ref, VALUES(sell_best_ref)) END,
+                    sell_best_ref),
+                sell_listing_count = IF(VALUES(sell_cluster_ref) > 0, GREATEST(sell_listing_count, VALUES(sell_listing_count)), sell_listing_count),
+                sell_trader_count = IF(VALUES(sell_cluster_ref) > 0, GREATEST(sell_trader_count, VALUES(sell_trader_count)), sell_trader_count),
+                sell_samples = sell_samples + IF(VALUES(sell_cluster_ref) > 0, 1, 0)`,
             [
                 sku, day,
                 Number(buy.ref) || 0, Number(buy.bestRef) || 0, Number(buy.listingCount) || 0,
@@ -175,18 +180,18 @@ async function logListings(itemId, sku, listings) {
             `INSERT INTO listing_history
                 (listing_id, item_id, sku, intent, price_ref, keys_part, metal_part, steamid, seen_at, first_seen, last_seen, seen_count)
              VALUES ?
-             ON CONFLICT (listing_id) DO UPDATE SET
-                item_id = EXCLUDED.item_id,
-                sku = EXCLUDED.sku,
-                intent = EXCLUDED.intent,
-                price_ref = EXCLUDED.price_ref,
-                keys_part = EXCLUDED.keys_part,
-                metal_part = EXCLUDED.metal_part,
-                steamid = EXCLUDED.steamid,
-                seen_at = EXCLUDED.seen_at,
-                first_seen = COALESCE(listing_history.first_seen, EXCLUDED.first_seen),
-                last_seen = EXCLUDED.last_seen,
-                seen_count = listing_history.seen_count + 1`,
+             ON DUPLICATE KEY UPDATE
+                item_id = VALUES(item_id),
+                sku = VALUES(sku),
+                intent = VALUES(intent),
+                price_ref = VALUES(price_ref),
+                keys_part = VALUES(keys_part),
+                metal_part = VALUES(metal_part),
+                steamid = VALUES(steamid),
+                seen_at = VALUES(seen_at),
+                first_seen = COALESCE(first_seen, VALUES(first_seen)),
+                last_seen = VALUES(last_seen),
+                seen_count = seen_count + 1`,
             [batch]
         );
     }

@@ -1,6 +1,5 @@
 /// require
 const axios = require('axios');
-const dns = require('dns');
 const https = require('https');
 
 const ItemModule = require('tf2-item-parser'); // keep require
@@ -18,78 +17,10 @@ async function initItemParser() {
 }
 initItemParser(); // start the initialization
 
-/**
- * Custom DNS resolver only for pricedb.io requests
- */
-const customResolver = new dns.Resolver();
-customResolver.setServers([
-    '178.22.122.101',
-    '185.51.200.1'
-]);
-
-/**
- * Custom lookup function for Node HTTPS requests
- * This forces hostname resolution through the DNS servers above.
- */
-function customLookup(hostname, options, callback) {
-    if (typeof options === 'function') {
-        callback = options;
-        options = {};
-    }
-
-    const family = options?.family || 0;
-    const all = options?.all || false;
-
-    // Resolve both IPv4 and IPv6 if family is not specified,
-    // but usually IPv4 is enough and more stable here.
-    if (family === 6) {
-        customResolver.resolve6(hostname, (err, addresses) => {
-            if (err) return callback(err);
-            if (!addresses || addresses.length === 0) {
-                return callback(new Error(`No IPv6 address found for ${hostname}`));
-            }
-
-            if (all) {
-                return callback(null, addresses.map(addr => ({ address: addr, family: 6 })));
-            }
-
-            return callback(null, addresses[0], 6);
-        });
-    } else {
-        customResolver.resolve4(hostname, (err, addresses) => {
-            if (err) return callback(err);
-            if (!addresses || addresses.length === 0) {
-                return callback(new Error(`No IPv4 address found for ${hostname}`));
-            }
-
-            if (all) {
-                return callback(null, addresses.map(addr => ({ address: addr, family: 4 })));
-            }
-
-            return callback(null, addresses[0], 4);
-        });
-    }
-}
-
-/**
- * HTTPS agent that uses custom DNS lookup
- */
-const pricedbHttpsAgent = new https.Agent({
-    lookup: customLookup
-});
-
-/**
- * Axios instance ONLY for pricedb.io
- */
-const pricedbAxios = axios.create({
-    httpsAgent: pricedbHttpsAgent,
-    timeout: 20000
-});
-
 async function getKeyFromExternalAPI() {
     try {
         const url = `https://pricedb.io/api/item/5021;6`;
-        const response = await pricedbAxios.get(url);
+        const response = await axios.get(url, { timeout: 20000 });
         return response.data;
     } catch (err) {
         if (axios.isAxiosError(err)) {
@@ -126,7 +57,7 @@ async function PriceCheckerFileKeyPriceUpdater() {
 }
 
 async function FetchSnapShots(sku) {
-    const url = "https://backpackmiddleman.onrender.com/api/classifieds/listings/snapshot";
+    const url = process.env.SNAPSHOT_URL || "http://127.0.0.1:4101/api/classifieds/listings/snapshot";
     let agent; // normal reused connection until one gets reset
     while (true) {
         try {
@@ -240,7 +171,7 @@ async function priceObject(SKU) {
 
 async function getItemFromPriceDb(sku) {
     try {
-        const response = await pricedbAxios.get("https://pricedb.io/api/item/" + encodeURIComponent(sku));
+        const response = await axios.get("https://pricedb.io/api/item/" + encodeURIComponent(sku), { timeout: 20000 });
         return { ok: true, missing: false, data: response.data || null };
     } catch (err) {
         const status = err.response && err.response.status;

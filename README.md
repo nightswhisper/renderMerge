@@ -1,47 +1,29 @@
-# TF2 trading stack — Render integration build
+# Cloud pricer
 
-This bundle uses the **uploaded `autopricer.zip`** as its AutoPricer source. It does **not** use `renderpricer` or any code from that repository. Fleet Manager is from the supplied Fleet Manager upload. Middleman and Profit Scorer are pinned GitHub sources in `scripts/prepare-components.js`.
+One Render service. Four programs, unchanged except the pricer now uses Aiven Postgres and `SNAPSHOT_URL`.
 
-## Important: deployment status
+| Path | Program |
+|---|---|
+| `/health` | Keep-alive |
+| `/api/classifieds/listings/snapshot` | Middleman |
+| `/score`, `/top` | Scorer |
+| `/prices`, `/reassign`, `/plan` | Fleet manager |
+| `wss://…/bot` | Fleet manager socket |
 
-The one-time Aiven migration is integrated and runs before the services start. It:
+The pricer calls the middleman on localhost. Override with `SNAPSHOT_URL` if you need to.
 
-1. Checks `tf2_stack_migrations` for `mysql_dump_2026_12_29_v1`.
-2. If present, skips all migration work on later restarts.
-3. Otherwise drops only existing tables in `public` whose names start with `pricer_` (using `RESTRICT`, never `CASCADE`).
-4. Creates the six tables from the supplied dump's schema conversion and imports all six SQL dump files.
-5. Verifies the exact expected row counts and writes the completion marker in the same transaction. Any failure rolls the transaction back.
+## Env
 
-Expected import counts: `itemsinfo` 684, `ks_daily` 6,130, `ks_history` 50,931, `ks_prices` 9,114, `listing_history` 203,277, `market_history_daily` 10,816 (280,952 total).
+`DATABASE_URL`, `BPTF_TOKEN`, `MANAGER_TOKEN`, `BOT_STEAMIDS`. Optional: `SLOTS_PER_BOT`, `MAX_BUY_SHARE`, `SNAPSHOT_URL`.
 
-**AutoPricer V10 is now enabled and uses PostgreSQL.** The original pricing engine and pricing modules are retained. The former MySQL connection has been replaced with the `pg` driver in `components/autopricer/pgPool.js`. That adapter translates the existing query call interface to PostgreSQL positional parameters, batch inserts, `ON CONFLICT` upserts, date/time expressions, `COALESCE`, and quoted mixed-case `itemsinfo` column names. Killstreak table creation and updates are PostgreSQL DDL/DML. No `mysql2` dependency or MySQL server is used at runtime. The one-time migration creates the exact six table names and column names from the supplied dump before any process starts.
+Build `npm install`. Start `npm start`. Ping `/health` every 10 minutes.
 
-The SQL conversion is source-level and statically tested, but this workspace has no connection to your Aiven database, so a live PostgreSQL smoke test could not be run here. The AutoPricer test suite currently has the same two failing pricing assertions as the untouched uploaded source (52/54 pass on both the original and ported source); those failures were not hidden or “fixed” by changing pricing behavior. Verify the first Render deploy logs before connecting live trading bots.
+Stop the old middleman, scorer, and the live fleet manager at `https://fleet-manager-yauu.onrender.com`. This service replaces all of them. Two managers on the same database will both assign bots.
 
-The price-to-fleet workflow is also not invented; its exact payload and trigger still need your specification. `PRICER_API_URL` / Middleman base URL can be added after the Render URL exists, as you requested.
+Load the December 29 MySQL dump once, from a machine that can reach Aiven (this creates the pricer tables and copies your history; it does not touch `fleet_*`, `proxy_*`, or `scorer_*`):
 
-## Render configuration
+```
+DATABASE_URL="postgres://..." node scripts/load-dump.js /path/to/Dump20261229dec29
+```
 
-- Runtime: Node
-- Build command: `npm install && npm run prepare:components && npm run install:components && python -m pip install -r migration/requirements.txt`
-- Start command: `npm start`
-- Health check: `/health`
-
-Set `DATABASE_URL` in Render to the Aiven PostgreSQL URI, including `sslmode=require`. Add the other service secrets from `.env.example`. Do not commit credentials.
-
-The startup migration runs before Node services. If it fails, no services start. It is safe on restarts because the successful migration marker prevents a second import/drop.
-
-## Public routes
-
-- `GET /health`
-- `GET /health/middleman`, `/health/scorer`, `/health/fleet`
-- Middleman: `/api/classifieds/...`
-- Scorer: `/score`, `/top`
-- Fleet Manager: `/prices`, `/reassign`, `/plan`, `/bot` WebSocket
-
-## Remaining work before a complete four-process deployment
-
-1. Run the first Render deployment and confirm the migration row counts and AutoPricer PostgreSQL connection in logs.
-2. Configure the AutoPricer snapshot URL to use the Middleman service endpoint after the public Render URL exists.
-3. Implement the price-to-fleet flow after you provide its exact behavior/payload.
-4. Stage-test all four processes against Aiven before connecting live bot accounts.
+There is no live price socket yet.

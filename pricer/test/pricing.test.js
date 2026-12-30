@@ -714,12 +714,12 @@ test("daily trend ignores zero-sample and stale summary rows", () => {
 test("daily history persistence keeps best prices and maximum observed depth", () => {
   const root = path.join(__dirname, "..");
   const engine = fs.readFileSync(path.join(root, "PricerEngine2.js"), "utf8");
-  assert.match(engine, /buy_best_ref\s*=\s*CASE WHEN EXCLUDED\.buy_cluster_ref\s*>\s*0 THEN GREATEST\(market_history_daily\.buy_best_ref, EXCLUDED\.buy_best_ref\)/);
-  assert.match(engine, /sell_best_ref\s*=\s*CASE WHEN EXCLUDED\.sell_cluster_ref\s*>\s*0 THEN CASE WHEN market_history_daily\.sell_best_ref\s*=\s*0 THEN EXCLUDED\.sell_best_ref ELSE LEAST\(market_history_daily\.sell_best_ref, EXCLUDED\.sell_best_ref\)/);
-  assert.match(engine, /buy_listing_count\s*=\s*CASE WHEN EXCLUDED\.buy_cluster_ref\s*>\s*0 THEN GREATEST\(market_history_daily\.buy_listing_count, EXCLUDED\.buy_listing_count\)/);
-  assert.match(engine, /sell_listing_count\s*=\s*CASE WHEN EXCLUDED\.sell_cluster_ref\s*>\s*0 THEN GREATEST\(market_history_daily\.sell_listing_count, EXCLUDED\.sell_listing_count\)/);
-  assert.match(engine, /buy_samples\s*=\s*market_history_daily\.buy_samples\s*\+\s*CASE WHEN EXCLUDED\.buy_cluster_ref\s*>\s*0 THEN 1 ELSE 0 END/);
-  assert.match(engine, /sell_samples\s*=\s*market_history_daily\.sell_samples\s*\+\s*CASE WHEN EXCLUDED\.sell_cluster_ref\s*>\s*0 THEN 1 ELSE 0 END/);
+  assert.match(engine, /buy_best_ref\s*=\s*IF\(VALUES\(buy_cluster_ref\)\s*>\s*0,\s*GREATEST\(buy_best_ref,\s*VALUES\(buy_best_ref\)\)/);
+  assert.match(engine, /sell_best_ref\s*=\s*IF\(VALUES\(sell_cluster_ref\)\s*>\s*0,[\s\S]*?LEAST\(sell_best_ref,\s*VALUES\(sell_best_ref\)\)/);
+  assert.match(engine, /buy_listing_count\s*=\s*IF\(VALUES\(buy_cluster_ref\)\s*>\s*0,\s*GREATEST\(buy_listing_count,\s*VALUES\(buy_listing_count\)\)/);
+  assert.match(engine, /sell_listing_count\s*=\s*IF\(VALUES\(sell_cluster_ref\)\s*>\s*0,\s*GREATEST\(sell_listing_count,\s*VALUES\(sell_listing_count\)\)/);
+  assert.match(engine, /buy_samples\s*=\s*buy_samples\s*\+\s*IF\(VALUES\(buy_cluster_ref\)\s*>\s*0,\s*1,\s*0\)/);
+  assert.match(engine, /sell_samples\s*=\s*sell_samples\s*\+\s*IF\(VALUES\(sell_cluster_ref\)\s*>\s*0,\s*1,\s*0\)/);
 });
 
 test("history query uses UTC recency and schema has a last_seen index", () => {
@@ -727,10 +727,8 @@ test("history query uses UTC recency and schema has a last_seen index", () => {
   const engine = fs.readFileSync(path.join(root, "PricerEngine2.js"), "utf8");
   const createSql = fs.readFileSync(path.join(root, "create_listing_history.sql"), "utf8");
   const alterSql = fs.readFileSync(path.join(root, "alter_listing_history.sql"), "utf8");
-  const pg = fs.readFileSync(path.join(root, "pgPool.js"), "utf8");
-  assert.match(pg, /options:\s*"-c timezone=UTC"/);
-  assert.match(pg, /CURRENT_TIMESTAMP/);
-  assert.match(pg, /DATE_SUB/);
+  assert.match(engine, /timezone:\s*"Z"/);
+  assert.match(engine, /UTC_TIMESTAMP\(\)/);
   assert.match(createSql, /idx_sku_last_seen\s*\(sku,\s*last_seen\)/);
   assert.match(alterSql, /idx_sku_last_seen/);
 });
@@ -910,13 +908,13 @@ test("listing history writer preserves first_seen and increments seen_count on r
   const root = path.join(__dirname, "..");
   const engine = fs.readFileSync(path.join(root, "PricerEngine2.js"), "utf8");
   const checker = fs.readFileSync(path.join(root, "priceChecker.js"), "utf8");
-  assert.match(engine, /first_seen\s*=\s*COALESCE\(listing_history\.first_seen, EXCLUDED\.first_seen\)/);
-  assert.match(engine, /last_seen\s*=\s*EXCLUDED\.last_seen/);
-  assert.match(engine, /seen_count\s*=\s*listing_history\.seen_count\s*\+\s*1/);
+  assert.match(engine, /first_seen\s*=\s*COALESCE\(first_seen,\s*VALUES\(first_seen\)\)/);
+  assert.match(engine, /last_seen\s*=\s*VALUES\(last_seen\)/);
+  assert.match(engine, /seen_count\s*=\s*seen_count\s*\+\s*1/);
   assert.match(engine, /if \(!steamid \|\| isOwn\(steamid\)\) continue/);
   assert.match(checker, /listing_id:\s*item\.id\s*\?/);
   assert.match(engine, /listing_id:\s*l\.listing_id/);
-  assert.match(engine, /VALUES \?\s+ON CONFLICT \(listing_id\) DO UPDATE/);
+  assert.match(engine, /VALUES \?\s+ON DUPLICATE KEY UPDATE/);
   assert.match(engine, /const batchSize = 250/);
 });
 
