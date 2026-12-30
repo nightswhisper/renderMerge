@@ -10,6 +10,59 @@ const pool = Sql.createPool({
     timezone: "Z",
 });
 
+function refPair(row, keyRef) {
+    return (Number(row && row.keys) || 0) * keyRef + (Number(row && row.metal) || 0);
+}
+
+function killstreakQuote(info, result) {
+    const keyRef = pricerLib.getKeyRef();
+    const sheet = (result && result.sheet) || [];
+    const buys = sheet.filter((row) => row.side === "buy");
+    const sells = sheet.filter((row) => row.side === "sell");
+    const asRef = (row) => ({
+        effect: row.effect,
+        sheen: row.sheen,
+        ref: refPair(row, keyRef),
+        keys: row.keys,
+        metal: row.metal,
+    });
+    const baseBuy = result && result.priced && result.priced.buy && result.priced.buy.base;
+    const baseSell = result && result.priced && result.priced.sell && result.priced.sell.base;
+    const baseBuyRef = baseBuy ? refPair(baseBuy, keyRef) : 0;
+    const baseSellRef = baseSell ? refPair(baseSell, keyRef) : 0;
+    const buyRef = buys.reduce((top, row) => Math.max(top, refPair(row, keyRef)), baseBuyRef);
+    const score = baseBuyRef > 0 && baseSellRef > baseBuyRef ? (baseSellRef - baseBuyRef) / baseBuyRef : 0;
+    return {
+        sku: info.sku,
+        name: info.HashName || info.itemName || info.sku,
+        killstreak: true,
+        keyRef,
+        buyRef,
+        sellRef: baseSellRef,
+        baseBuyRef,
+        baseSellRef,
+        combos: buys.map(asRef),
+        sellCombos: sells.map(asRef),
+        score,
+    };
+}
+
+async function tellManager(item) {
+    const url = process.env.MANAGER_URL || "http://127.0.0.1:4102/price";
+    const token = process.env.MANAGER_TOKEN || "";
+    if (!token || !item || !item.sku) return;
+    try {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+            body: JSON.stringify(item),
+        });
+        if (!response.ok) console.log("price emit failed:", response.status);
+    } catch (err) {
+        console.log("price emit failed:", err.message || err);
+    }
+}
+
 const sleep = (time) => new Promise((resolve) => setTimeout(resolve, time));
 
 // Anti-flip guard: the live buy is never above the cheapest sell on backpack.tf and the live sell is never
@@ -313,10 +366,11 @@ async function pricerEngine() {
 
             if (isKillstreakItem(infoObject)) {
                 try {
-                    await priceKillstreakItem(pool, infoObject, {
+                    const ks = await priceKillstreakItem(pool, infoObject, {
                         fetchSnapshot: pricerLib.fetchSnapshot,
                         keyRef: pricerLib.getKeyRef(),
                     });
+                    await tellManager(killstreakQuote(infoObject, ks));
                 } catch (ksErr) {
                     console.log("killstreak failed:", ksErr && ksErr.message ? ksErr.message : ksErr);
                     try {
@@ -618,6 +672,15 @@ async function pricerEngine() {
             params.push(infoObject.id);
             await pool.query("UPDATE itemsinfo SET " + sets.join(", ") + " WHERE id = ?", params);
             console.log(rangeUpdated ? "wrote price and new range" : "wrote price, old range kept");
+            await tellManager({
+                sku: infoObject.sku,
+                name: infoObject.HashName || infoObject.itemName || infoObject.sku,
+                killstreak: false,
+                keyRef,
+                buyRef: SetBuyPrice,
+                sellRef: SetSellPrice,
+                score: SetSellPrice > SetBuyPrice && SetBuyPrice > 0 ? (SetSellPrice - SetBuyPrice) / SetBuyPrice : 0,
+            });
 
         } catch (err) {
             const msg = err && err.message ? err.message : String(err);

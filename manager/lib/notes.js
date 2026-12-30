@@ -21,7 +21,8 @@ function decorate(plan, prices, costs, now, keyRef) {
   const bySku = new Map((prices || []).map((row) => [String(row.sku), row]));
   for (const bot of plan.bots || []) {
     for (const listing of bot.listings || []) {
-      const price = bySku.get(listing.sku) || {};
+      const price = bySku.get(listing.sku);
+      if (!price) continue;
       const cost = costs.get(listing.sku);
       listing.max = Number(price.max) > 0 ? Number(price.max) : 1;
       listing.baseBuyRef = roundScrap(price.baseBuyRef || 0);

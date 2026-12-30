@@ -7,6 +7,7 @@ const { chooseMoves } = require("./lib/moves");
 const { reviewOffer } = require("./lib/antiloop");
 const { onBuy, onSell } = require("./lib/cost");
 const { decorate } = require("./lib/notes");
+const { roundScrap } = require("./lib/money");
 const { sameToken } = require("./lib/auth");
 const { pgStore } = require("./lib/store");
 
@@ -56,6 +57,38 @@ function createApp(store, opts) {
 
   function broadcast(body) {
     for (const ws of sockets.values()) send(ws, body);
+  }
+
+  async function emitPrice(item) {
+    await store.upsertPrice(item);
+    const saved = await store.plan();
+    if (!saved || !saved.body) return { stored: true, pushed: false };
+    const keyRef = Number(item.keyRef) || Number(saved.body.keyRef) || 0;
+    if (Number(item.keyRef) > 0) saved.body.keyRef = keyRef;
+    let owner = "";
+    let listing = null;
+    for (const bot of saved.body.bots || []) {
+      const found = (bot.listings || []).find((row) => row.sku === item.sku);
+      if (!found) continue;
+      owner = bot.steamid;
+      listing = found;
+      listing.killstreak = !!item.killstreak;
+      if (listing.buy) listing.buy.ref = roundScrap(item.buyRef);
+      if (listing.killstreak) {
+        for (const sell of listing.sells || []) {
+          const match = (item.sellCombos || []).find((row) => row.effect === sell.effect && row.sheen === sell.sheen);
+          if (match) sell.ref = roundScrap(match.ref);
+        }
+      } else {
+        for (const sell of listing.sells || []) sell.ref = roundScrap(item.sellRef);
+      }
+    }
+    if (!owner) return { stored: true, pushed: false };
+    decorate(saved.body, [item], await store.allCosts(), Date.now(), keyRef);
+    await store.patchPlan(saved.body);
+    const ws = sockets.get(owner);
+    if (ws) send(ws, { type: "price", keyRef, listing });
+    return { stored: true, pushed: !!ws, steamid: owner };
   }
 
   async function reassign(reason) {
@@ -169,6 +202,20 @@ function createApp(store, opts) {
         await store.savePrices({ keyRef: Number(body.keyRef) || 0, items: Array.isArray(body.items) ? body.items : [] });
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/price") {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const item = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+        if (!item.sku) {
+          res.writeHead(400);
+          res.end("sku required");
+          return;
+        }
+        const result = await emitPrice(item);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, pushed: result.pushed }));
         return;
       }
       if (req.method === "POST" && url.pathname === "/reassign") {

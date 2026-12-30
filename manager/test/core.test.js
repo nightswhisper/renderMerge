@@ -258,6 +258,106 @@ test("the socket rejects a bad token and sends listings after hello", async () =
   await new Promise((resolve) => setTimeout(resolve, 50));
 });
 
+test("a live price updates the owning bot, including killstreak combos, and does not move it", async () => {
+  const store = memoryStore();
+  const app = createApp(store, {
+    token: "secret-token",
+    steamids: ["76561198000000001"],
+    startupDelayMs: 40,
+    tickMs: 60 * 60 * 1000,
+  });
+  await new Promise((resolve) => app.server.listen(0, resolve));
+  const port = app.server.address().port;
+  const base = "http://127.0.0.1:" + port;
+  await fetch(base + "/prices", {
+    method: "POST",
+    headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+    body: JSON.stringify({
+      keyRef: 70,
+      items: [{
+        sku: "kit",
+        name: "Professional Killstreak Rocket Launcher Kit",
+        buyRef: 50,
+        sellRef: 20,
+        baseBuyRef: 20,
+        score: 0.5,
+        killstreak: true,
+        combos: [
+          { effect: "Fire Horns", sheen: "Team Shine", ref: 50 },
+          { effect: "Fire Horns", sheen: "Hot Rod", ref: 20 },
+        ],
+        ownedCombos: [
+          { effect: "Fire Horns", sheen: "Team Shine", sellRef: 70, count: 1 },
+        ],
+      }, {
+        sku: "paint",
+        name: "Leopard Printed War Paint",
+        buyRef: 10,
+        sellRef: 18,
+        score: 0.8,
+      }],
+    }),
+  });
+
+  const ws = new WebSocket("ws://127.0.0.1:" + port + "/bot");
+  const price = await new Promise((resolve, reject) => {
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ type: "hello", token: "secret-token", steamid: "76561198000000001", name: "a" }));
+      setTimeout(() => ws.send(JSON.stringify({ type: "state", pureRef: 400, stock: { kit: 1 } })), 30);
+    });
+    ws.on("message", async (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type !== "sync" || !msg.listings.length) return;
+      const response = await fetch(base + "/price", {
+        method: "POST",
+        headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+        body: JSON.stringify({
+          sku: "kit",
+          name: "Professional Killstreak Rocket Launcher Kit",
+          killstreak: true,
+          keyRef: 72,
+          buyRef: 60,
+          sellRef: 22,
+          baseBuyRef: 22,
+          baseSellRef: 30,
+          score: 0.4,
+          combos: [
+            { effect: "Fire Horns", sheen: "Team Shine", ref: 60 },
+            { effect: "Fire Horns", sheen: "Hot Rod", ref: 22 },
+          ],
+          sellCombos: [
+            { effect: "Fire Horns", sheen: "Team Shine", ref: 80 },
+          ],
+        }),
+      });
+      assert.equal(response.status, 200);
+    });
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === "price") resolve(msg);
+    });
+    ws.on("error", reject);
+    setTimeout(() => reject(new Error("no live price")), 2000);
+  });
+
+  assert.equal(price.listing.sku, "kit");
+  assert.equal(price.listing.buy.ref, 60);
+  assert.equal(price.listing.baseBuyRef, 22);
+  assert.equal(price.listing.combos.find((row) => row.sheen === "Team Shine").ref, 60);
+  assert.equal(price.listing.sells.find((row) => row.sheen === "Team Shine").ref, 80);
+  assert.equal(price.keyRef, 72);
+  const saved = await store.plan();
+  assert.equal(saved.body.bots[0].steamid, "76561198000000001");
+  const kit = saved.body.bots[0].listings.find((row) => row.sku === "kit");
+  const paint = saved.body.bots[0].listings.find((row) => row.sku === "paint");
+  assert.equal(kit.buy.ref, 60);
+  assert.equal(paint.buy.ref, 10);
+  assert.ok(paint.combos.length === 0);
+  ws.close();
+  app.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+});
+
 test("offer to buy the item back higher is stored as a block", async () => {
   const store = memoryStore();
   await store.addTrade({ partner: "76561198000000009", sku: "kit", side: "sell", ref: 10, accepted: true });

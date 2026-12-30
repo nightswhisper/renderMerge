@@ -20,6 +20,7 @@ function supervise(name, file, childPort) {
   if (name === "middleman" || name === "scorer") env.WS_URL = feederUrl;
   if (name === "pricer") {
     env.SNAPSHOT_URL = process.env.SNAPSHOT_URL || ("http://127.0.0.1:" + internal.middleman + "/api/classifieds/listings/snapshot");
+    env.MANAGER_URL = process.env.MANAGER_URL || ("http://127.0.0.1:" + internal.manager + "/price");
     env.PORT = String(port);
   }
   function start() {

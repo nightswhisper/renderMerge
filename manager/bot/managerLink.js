@@ -25,6 +25,7 @@ function connect(opts) {
       let msg;
       try { msg = JSON.parse(raw.toString()); } catch (err) { return; }
       if (msg.type === "sync" && opts.onSync) opts.onSync(msg);
+      if (msg.type === "price" && opts.onPrice) opts.onPrice(msg);
       if ((msg.type === "blacklist" || msg.type === "block") && opts.onBlock) opts.onBlock(msg.steamid);
       if (msg.type === "offer-result" && opts.onOffer) opts.onOffer(msg);
     });

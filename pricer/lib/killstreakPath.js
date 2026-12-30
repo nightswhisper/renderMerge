@@ -163,7 +163,7 @@ async function priceKillstreakItem(pool, info, deps) {
     "buyBase=" + (priced.buy.base ? priced.buy.base.keys + "k " + priced.buy.base.metal + "r" : "none"),
     "sellBase=" + (priced.sell.base ? priced.sell.base.keys + "k " + priced.sell.base.metal + "r" : "none")
   );
-  return { sheet, points };
+  return { sheet, points, priced };
 }
 
 function isKillstreakItem(row) {

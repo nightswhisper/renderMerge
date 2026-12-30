@@ -35,6 +35,31 @@ const CANON = {
   kslasterror: "ksLastError",
 };
 
+const COLUMNS = {
+  market_history_daily: [
+    "buy_cluster_ref", "buy_best_ref", "buy_listing_count", "buy_trader_count", "buy_samples",
+    "sell_cluster_ref", "sell_best_ref", "sell_listing_count", "sell_trader_count", "sell_samples",
+    "updated_at", "history_date", "sku",
+  ],
+  listing_history: [
+    "listing_id", "item_id", "price_ref", "keys_part", "metal_part", "steamid",
+    "seen_at", "first_seen", "last_seen", "seen_count", "intent", "sku",
+  ],
+  ks_daily: ["keys_price", "ref_price", "history_date", "samples", "scans", "effect", "sheen", "side", "sku"],
+};
+
+function qualifyUpdate(sql, table) {
+  const marker = "DO UPDATE SET";
+  const at = sql.toUpperCase().indexOf(marker);
+  const cols = COLUMNS[table];
+  if (at < 0 || !cols) return sql;
+  let body = sql.slice(at + marker.length);
+  for (const col of cols) {
+    body = body.replace(new RegExp("(?<![.\\w])" + col + "\\b", "gi"), table + "." + col);
+  }
+  return sql.slice(0, at + marker.length) + body;
+}
+
 const CONFLICT = {
   market_history_daily: "(sku, history_date)",
   listing_history: "(listing_id)",
@@ -134,6 +159,7 @@ function translate(sql) {
   if (key && /ON\s+DUPLICATE\s+KEY\s+UPDATE/i.test(text)) {
     text = text.replace(/ON\s+DUPLICATE\s+KEY\s+UPDATE/i, "ON CONFLICT " + key + " DO UPDATE SET");
     if (table === "market_history_daily" && !/updated_at\s*=/i.test(text)) text += ", updated_at = NOW()";
+    text = qualifyUpdate(text, table);
   }
   text = text.replace(/\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP/gi, "");
   text = text.replace(/\s*ENGINE\s*=\s*\w+(?:\s+DEFAULT\s+CHARSET\s*=\s*\w+)?(?:\s+COLLATE\s*=\s*\w+)?/gi, "");

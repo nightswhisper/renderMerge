@@ -12,8 +12,18 @@ function memoryStore() {
     async upsertBot(bot) { bots.set(bot.steamid, Object.assign({}, bots.get(bot.steamid), bot, { seenAt: Date.now() })); },
     async allBots() { return [...bots.values()]; },
     async savePrices(next) { prices = next; },
+    async upsertPrice(item) {
+      const sku = String(item.sku);
+      const items = (prices.items || []).filter((row) => row.sku !== sku);
+      items.push(Object.assign({}, item, { sku }));
+      prices = { keyRef: Number(item.keyRef) || prices.keyRef || 0, items };
+    },
     async prices() { return prices; },
     async savePlan(body) { plan = { body, at: Date.now() }; },
+    async patchPlan(body) {
+      if (!plan) plan = { body, at: Date.now() };
+      else plan.body = body;
+    },
     async plan() { return plan; },
     async addMove(move) {
       const row = Object.assign({ id: moves.length + 1, status: "pending", at: Date.now() }, move);
@@ -144,6 +154,33 @@ function pgStore(pool) {
         [JSON.stringify({ keyRef: Number(next.keyRef) || 0 })]
       );
     },
+    async upsertPrice(item) {
+      await pool.query(
+        `INSERT INTO fleet_prices (sku, name, buy_ref, sell_ref, score, killstreak, base_buy_ref, combos, owned_combos)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb)
+         ON CONFLICT (sku) DO UPDATE SET
+           name = EXCLUDED.name,
+           buy_ref = EXCLUDED.buy_ref,
+           sell_ref = EXCLUDED.sell_ref,
+           score = EXCLUDED.score,
+           killstreak = EXCLUDED.killstreak,
+           base_buy_ref = EXCLUDED.base_buy_ref,
+           combos = EXCLUDED.combos,
+           owned_combos = CASE WHEN EXCLUDED.owned_combos = '[]'::jsonb THEN fleet_prices.owned_combos ELSE EXCLUDED.owned_combos END`,
+        [
+          String(item.sku), item.name || "", Number(item.buyRef) || 0, Number(item.sellRef) || 0,
+          Number(item.score) || 0, !!item.killstreak, Number(item.baseBuyRef) || 0,
+          JSON.stringify(item.combos || []), JSON.stringify(item.ownedCombos || []),
+        ]
+      );
+      if (Number(item.keyRef) > 0) {
+        await pool.query(
+          `INSERT INTO fleet_meta (key, value) VALUES ('key', $1::jsonb)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+          [JSON.stringify({ keyRef: Number(item.keyRef) || 0 })]
+        );
+      }
+    },
     async prices() {
       const meta = await pool.query("SELECT value FROM fleet_meta WHERE key = 'key'");
       const rows = await pool.query("SELECT * FROM fleet_prices");
@@ -167,6 +204,15 @@ function pgStore(pool) {
         `INSERT INTO fleet_meta (key, value) VALUES ('plan', $1::jsonb)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
         [JSON.stringify({ at: Date.now(), body })]
+      );
+    },
+    async patchPlan(body) {
+      const current = await this.plan();
+      const at = current ? current.at : Date.now();
+      await pool.query(
+        `INSERT INTO fleet_meta (key, value) VALUES ('plan', $1::jsonb)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [JSON.stringify({ at, body })]
       );
     },
     async plan() {
