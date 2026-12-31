@@ -18,6 +18,9 @@ let loading = false;
 function supervise(name, file, childPort) {
   const env = Object.assign({}, process.env, { PORT: String(childPort) });
   if (name === "middleman" || name === "scorer") env.WS_URL = feederUrl;
+  if (name === "manager") {
+    env.SCORER_URL = process.env.SCORER_URL || ("http://127.0.0.1:" + internal.scorer + "/top?n=100000");
+  }
   if (name === "pricer") {
     env.SNAPSHOT_URL = process.env.SNAPSHOT_URL || ("http://127.0.0.1:" + internal.middleman + "/api/classifieds/listings/snapshot");
     env.MANAGER_URL = process.env.MANAGER_URL || ("http://127.0.0.1:" + internal.manager + "/price");

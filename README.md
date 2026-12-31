@@ -26,7 +26,7 @@ Load the December 29 MySQL dump once, from a machine that can reach Aiven (this 
 DATABASE_URL="postgres://..." node scripts/load-dump.js /path/to/Dump20261229dec29
 ```
 
-After each priced item, including killstreak, the pricer posts that one price to the manager. The manager stores it and pushes `{type:"price"}` only to the bot that already owns that sku. It does not move bots. Reassignment stays on the 2-day timer.
+After each priced item, including killstreak, the pricer posts that one price to the manager. The manager stores it and pushes `{type:"price"}` only to the bot that already owns that sku. It does not move bots. Reassignment stays on the 2-day timer. Buy ranking uses the scorer's score for that item name, never the pricer's old profit score.
 
 The pricer asks the middleman in this same service (`http://127.0.0.1:4101/...`). PriceDB calls go straight to pricedb.io.
 

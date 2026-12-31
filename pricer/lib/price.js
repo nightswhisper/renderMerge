@@ -605,30 +605,6 @@ function persistent(list, now, maxAgeMs) {
 }
 
 
-function opportunityScore(buys, sells, canMatchBest) {
-  const buyBook = (buys || []).filter((l) => l && Number(l.ref) > 0);
-  const sellBook = (sells || []).filter((l) => l && Number(l.ref) > 0);
-  if (!buyBook.length || !sellBook.length) return 0;
-
-  const bestBuy = Math.max(...buyBook.map((l) => Number(l.ref)));
-  const bestSell = Math.min(...sellBook.map((l) => Number(l.ref)));
-  if (!(bestBuy > 0) || !(bestSell > bestBuy)) return 0;
-
-  const buyBand = Math.max(1, bestBuy * BAIT_BAND);
-  const sellBand = Math.max(1, bestSell * BAIT_BAND);
-  const buyers = new Set(buyBook
-    .filter((l) => bestBuy - Number(l.ref) <= buyBand + 1e-9)
-    .map((l) => l.steamid).filter(Boolean).map(String));
-  const sellers = new Set(sellBook
-    .filter((l) => Number(l.ref) - bestSell <= sellBand + 1e-9)
-    .map((l) => l.steamid).filter(Boolean).map(String));
-  const twoSidedDepth = Math.min(1, Math.min(buyers.size, sellers.size) / 3);
-  const grossSpread = (bestSell - bestBuy) / bestBuy;
-  const spreadScore = 100 * (1 - Math.exp(-grossSpread / 0.25));
-  const matchFactor = canMatchBest ? 1 : 0.35;
-  return Math.round(spreadScore * twoSidedDepth * matchFactor * 100) / 100;
-}
-
 function priceOne(input) {
   const keyRef = Number(input.keyRef) || 0;
   if (!(keyRef > 20)) throw new Error("Key price is missing, so nothing was priced.");
@@ -1022,7 +998,6 @@ module.exports = {
   sameOrder,
   priceOne,
   trustBook,
-  opportunityScore,
   pricedbBuyCap,
   PRICEDB_BUY_MARGIN,
   PRICEDB_HISTORY_DISAGREEMENT_PCT,

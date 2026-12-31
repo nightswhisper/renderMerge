@@ -1,5 +1,5 @@
 const pricerLib = require("./priceChecker");
-const { priceOne, onGrid, trustBook, pricedbBuyCap, opportunityScore, dailyMarketSnapshot } = require("./lib/price");
+const { priceOne, onGrid, trustBook, pricedbBuyCap, dailyMarketSnapshot } = require("./lib/price");
 const { isOwn } = require("./ownBots");
 const { ensureKillstreakSchema, priceKillstreakItem, markKillstreakError, isKillstreakItem } = require("./lib/killstreakPath");
 const Sql = require("./lib/pgpool");
@@ -31,7 +31,6 @@ function killstreakQuote(info, result) {
     const baseBuyRef = baseBuy ? refPair(baseBuy, keyRef) : 0;
     const baseSellRef = baseSell ? refPair(baseSell, keyRef) : 0;
     const buyRef = buys.reduce((top, row) => Math.max(top, refPair(row, keyRef)), baseBuyRef);
-    const score = baseBuyRef > 0 && baseSellRef > baseBuyRef ? (baseSellRef - baseBuyRef) / baseBuyRef : 0;
     return {
         sku: info.sku,
         name: info.HashName || info.itemName || info.sku,
@@ -43,7 +42,6 @@ function killstreakQuote(info, result) {
         baseSellRef,
         combos: buys.map(asRef),
         sellCombos: sells.map(asRef),
-        score,
     };
 }
 
@@ -342,6 +340,19 @@ async function pricerEngine() {
     } catch (err) {
         console.log("could not prepare killstreak columns; run add-killstreak-columns.sql:", err.message || err);
     }
+    try {
+        await pool.query(`ALTER TABLE itemsinfo
+            DROP COLUMN IF EXISTS profitscore,
+            DROP COLUMN IF EXISTS bptflistingcount,
+            DROP COLUMN IF EXISTS canmatchbest,
+            DROP COLUMN IF EXISTS lastscoredat,
+            DROP COLUMN IF EXISTS topbuyref,
+            DROP COLUMN IF EXISTS topsellref,
+            DROP COLUMN IF EXISTS pricedbsellref`);
+        await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS listing_history_listing_id_key ON listing_history (listing_id)");
+    } catch (err) {
+        console.log("could not drop pricer score columns:", err.message || err);
+    }
     await sleep(10000);
 
     let lastProcessedId = 0;
@@ -507,20 +518,8 @@ async function pricerEngine() {
             if (trusted.droppedBuys.length) console.log("ignored bait buy(s):", trusted.droppedBuys.map((l) => l.ref).join(", "));
             const priceBuyArray = trusted.buys.map((l) => l.ref);
             const priceSellArray = trusted.sells.map((l) => l.ref);
-            const rawBuyRefs = liveListings.filter((l) => l.intent === "buy" && Number(l.price_ref) > 0).map((l) => Number(l.price_ref));
-            const rawSellRefs = liveListings.filter((l) => l.intent === "sell" && Number(l.price_ref) > 0).map((l) => Number(l.price_ref));
-            const topBuy = rawBuyRefs.length ? Math.max(...rawBuyRefs) : 0;
-            const topSell = rawSellRefs.length ? Math.min(...rawSellRefs) : 0;
-            const listingCount = rawBuyRefs.length + rawSellRefs.length;
 
             if (!rangeIsSafe(range, keyRef)) {
-                await pool.query(
-                    `UPDATE itemsinfo SET
-                        topBuyRef = ?, topSellRef = ?, pricedbSellRef = ?,
-                        profitScore = 0, bptfListingCount = ?, canMatchBest = 0, lastScoredAt = NOW()
-                     WHERE id = ?`,
-                    [topBuy, topSell, pricedbSell, listingCount, infoObject.id]
-                );
                 console.log("stored range is not safe, live price not written");
                 continue;
             }
@@ -551,28 +550,6 @@ async function pricerEngine() {
             const pricedbCap = pricedbBuyCap(liveSellReference);
             const buyCeiling = pricedbCap > 0 ? Math.min(mymaxPrice + overPayBuyRef, pricedbCap) : mymaxPrice + overPayBuyRef;
             const sellFloor = myminPrice - underSellRef;
-
-            // canMatchBest is true only when BOTH raw best listings can actually be matched.
-            // Each raw best must also survive the current trust filter and the active range limits.
-            const rawTopBuyIsTrusted = topBuy > 0 && trusted.buys.some((l) => Math.abs(l.ref - topBuy) < 0.001);
-            const rawTopSellIsTrusted = topSell > 0 && trusted.sells.some((l) => Math.abs(l.ref - topSell) < 0.001);
-            const canMatchBest = rawTopBuyIsTrusted && rawTopSellIsTrusted
-                && topBuy <= buyCeiling
-                && topSell >= sellFloor
-                && topSell > topBuy
-                && pricesAreSafe(topBuy, topSell, mymaxPrice, myminPrice, overPayBuyRef, underSellRef) ? 1 : 0;
-
-            // Opportunity score uses the spread and independent-account depth near each
-            // best trusted price; distant orders and default quotes cannot inflate it.
-            const profitScore = opportunityScore(trusted.buys, trusted.sells, canMatchBest === 1);
-
-            await pool.query(
-                `UPDATE itemsinfo SET
-                    topBuyRef = ?, topSellRef = ?, pricedbSellRef = ?,
-                    profitScore = ?, bptfListingCount = ?, canMatchBest = ?, lastScoredAt = NOW()
-                 WHERE id = ?`,
-                [topBuy, topSell, pricedbSell, profitScore, listingCount, canMatchBest, infoObject.id]
-            );
 
             let SetBuyPrice;
             const buyInRange = priceBuyArray.filter((n) => n > 0 && n <= buyCeiling);
@@ -674,12 +651,11 @@ async function pricerEngine() {
             console.log(rangeUpdated ? "wrote price and new range" : "wrote price, old range kept");
             await tellManager({
                 sku: infoObject.sku,
-                name: infoObject.HashName || infoObject.itemName || infoObject.sku,
+                name: pricesObject.name || infoObject.HashName || infoObject.itemName || infoObject.sku,
                 killstreak: false,
                 keyRef,
                 buyRef: SetBuyPrice,
                 sellRef: SetSellPrice,
-                score: SetSellPrice > SetBuyPrice && SetBuyPrice > 0 ? (SetSellPrice - SetBuyPrice) / SetBuyPrice : 0,
             });
 
         } catch (err) {

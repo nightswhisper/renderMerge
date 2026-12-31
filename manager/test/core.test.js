@@ -385,3 +385,61 @@ test("offer to buy the item back higher is stored as a block", async () => {
   assert.equal(blocked[0].steamid, "76561198000000009");
   app.close();
 });
+
+test("reassign buys the scorer's item, not the one with the bigger pricer margin", async () => {
+  const http = require("http");
+  const scorer = http.createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({
+      items: [
+        { name: "Paint", score: 4 },
+        { name: "Dull", score: 0 },
+      ],
+    }));
+  });
+  await new Promise((resolve) => scorer.listen(0, "127.0.0.1", resolve));
+  const store = memoryStore();
+  const app = createApp(store, {
+    token: "secret-token",
+    steamids: ["76561198000000001"],
+    startupDelayMs: 40,
+    tickMs: 60 * 60 * 1000,
+    slotsPerBot: 5,
+    scorerUrl: "http://127.0.0.1:" + scorer.address().port + "/top?n=100000",
+  });
+  await new Promise((resolve) => app.server.listen(0, resolve));
+  const port = app.server.address().port;
+  await fetch("http://127.0.0.1:" + port + "/prices", {
+    method: "POST",
+    headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+    body: JSON.stringify({
+      keyRef: 70,
+      items: [
+        { sku: "dull", name: "Dull", buyRef: 2, sellRef: 20, score: 99 },
+        { sku: "paint", name: "Paint", buyRef: 2, sellRef: 3, score: 0.01 },
+      ],
+    }),
+  });
+  const sync = await new Promise((resolve, reject) => {
+    const ws = new WebSocket("ws://127.0.0.1:" + port + "/bot");
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ type: "hello", token: "secret-token", steamid: "76561198000000001", name: "a" }));
+      setTimeout(() => ws.send(JSON.stringify({ type: "state", pureRef: 400, stock: {} })), 30);
+    });
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === "sync" && msg.listings.length) {
+        ws.close();
+        resolve(msg);
+      }
+    });
+    ws.on("error", reject);
+    setTimeout(() => reject(new Error("no assignment")), 2000);
+  });
+  assert.deepEqual(sync.listings.map((row) => row.sku), ["paint"]);
+  const saved = await store.prices();
+  assert.equal(saved.items.find((row) => row.sku === "paint").score, 4);
+  assert.equal(saved.items.find((row) => row.sku === "dull").score, 0);
+  app.close();
+  scorer.close();
+});

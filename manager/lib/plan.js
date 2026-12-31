@@ -13,11 +13,7 @@ function slotCost(listing) {
 }
 
 function scoreOf(item) {
-  if (item.score !== undefined && item.score !== null && item.score !== "") return Number(item.score) || 0;
-  const buy = Number(item.buyRef) || 0;
-  const sell = Number(item.sellRef) || 0;
-  if (!(buy > 0) || !(sell > buy)) return 0;
-  return (sell - buy) / buy;
+  return Number(item.score) || 0;
 }
 
 function bandDistance(bot, buyRef) {

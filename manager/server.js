@@ -24,6 +24,34 @@ function createApp(store, opts) {
   const allowed = new Set((opts.steamids || []).filter(Boolean));
   const sockets = new Map();
   let arm = null;
+  let scoreCache = { at: 0, map: null };
+
+  async function scorerScoreMap() {
+    if (scoreCache.map && Date.now() - scoreCache.at < 30000) return scoreCache.map;
+    const url = opts.scorerUrl || process.env.SCORER_URL || "http://127.0.0.1:4103/top?n=100000";
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return scoreCache.map;
+      const body = await response.json();
+      const map = new Map();
+      for (const row of body.items || []) map.set(String(row.name || ""), Number(row.score) || 0);
+      scoreCache = { at: Date.now(), map };
+      return map;
+    } catch (err) {
+      console.error("scorer scores", err.message);
+      return scoreCache.map;
+    }
+  }
+
+  async function withScorerScore(item) {
+    const map = await scorerScoreMap();
+    if (!map) {
+      const current = await store.prices();
+      const prev = (current.items || []).find((row) => row.sku === item.sku);
+      return Object.assign({}, item, { score: prev ? Number(prev.score) || 0 : 0 });
+    }
+    return Object.assign({}, item, { score: map.get(String(item.name || "")) || 0 });
+  }
 
   function send(ws, body) {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(body));
@@ -60,7 +88,8 @@ function createApp(store, opts) {
   }
 
   async function emitPrice(item) {
-    await store.upsertPrice(item);
+    const stamped = await withScorerScore(item);
+    await store.upsertPrice(stamped);
     const saved = await store.plan();
     if (!saved || !saved.body) return { stored: true, pushed: false };
     const keyRef = Number(item.keyRef) || Number(saved.body.keyRef) || 0;
@@ -95,6 +124,11 @@ function createApp(store, opts) {
     const bots = await store.allBots();
     const prices = await store.prices();
     if (!bots.length || !(prices.items || []).length) return { skipped: true, reason };
+    const map = await scorerScoreMap();
+    if (map) {
+      for (const item of prices.items) item.score = map.get(String(item.name || "")) || 0;
+      await store.savePrices(prices);
+    }
     const body = plan({
       bots,
       items: prices.items,

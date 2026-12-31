@@ -160,7 +160,8 @@ async function priceObject(SKU) {
                 usdBuys,
                 usdSells,
                 ownIgnored,
-                keyRef
+                keyRef,
+                name: itemName.toString(),
             });
         } catch (err) {
             console.log(err);

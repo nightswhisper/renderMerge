@@ -48,16 +48,43 @@ const COLUMNS = {
   ks_daily: ["keys_price", "ref_price", "history_date", "samples", "scans", "effect", "sheen", "side", "sku"],
 };
 
+function splitAssignments(body) {
+  const parts = [];
+  let depth = 0;
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if (c === "(") { depth += 1; cur += c; continue; }
+    if (c === ")") { depth -= 1; cur += c; continue; }
+    if (c === "," && depth === 0) { parts.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
+
 function qualifyUpdate(sql, table) {
   const marker = "DO UPDATE SET";
   const at = sql.toUpperCase().indexOf(marker);
   const cols = COLUMNS[table];
   if (at < 0 || !cols) return sql;
-  let body = sql.slice(at + marker.length);
-  for (const col of cols) {
-    body = body.replace(new RegExp("(?<![.\\w])" + col + "\\b", "gi"), table + "." + col);
-  }
-  return sql.slice(0, at + marker.length) + body;
+  const assignments = splitAssignments(sql.slice(at + marker.length)).map((part) => {
+    const eq = part.indexOf("=");
+    if (eq < 0) return part;
+    let rhs = part.slice(eq + 1);
+    for (const col of cols) {
+      rhs = rhs.replace(new RegExp("(?<![.\\w])" + col + "\\b", "gi"), table + "." + col);
+    }
+    return part.slice(0, eq) + "=" + rhs;
+  });
+  return sql.slice(0, at + marker.length) + assignments.join(",");
 }
 
 const CONFLICT = {

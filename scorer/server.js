@@ -81,12 +81,20 @@ function judge() {
   for (const [k, t] of removals) if (now - t[t.length - 1] > 2 * MIN) removals.delete(k);
 }
 
-// median of the best three traders, so one bait listing cannot set the price
+// Median of the best three traders. One extreme quote cannot set the price.
+// Two quotes use their average; the worse one alone would invent a spread.
+function median(sorted) {
+  const n = sorted.length;
+  if (!n) return 0;
+  const mid = (n - 1) / 2;
+  return (sorted[Math.floor(mid)] + sorted[Math.ceil(mid)]) / 2;
+}
+
 function bookPrice(list, best) {
   const per = new Map();
   for (const l of list) if (!per.has(l.steamid) || best(l.ref, per.get(l.steamid)) < 0) per.set(l.steamid, l.ref);
   const top = [...per.values()].sort(best).slice(0, 3);
-  return { price: top[Math.floor(top.length / 2)], traders: per.size };
+  return { price: median(top), traders: per.size };
 }
 
 // Each side is sampled on its own, so an empty side keeps its recent average price.
@@ -132,8 +140,10 @@ async function recompute() {
   const up = await pool.query("SELECT coalesce(sum(minutes),0) m FROM scorer_uptime WHERE day > current_date - 14");
   days = Number(up.rows[0].m) / 1440;
   const r = await pool.query(`
-    SELECT s.sku, s.gap, s.traders, coalesce(f.buys,0) buys, coalesce(f.sells,0) sells FROM
+    SELECT s.sku, s.buy, s.sell, s.gap, s.traders, coalesce(f.buys,0) buys, coalesce(f.sells,0) sells FROM
     (SELECT sku,
+       sum(price) FILTER (WHERE side='buy') / sum(samples) FILTER (WHERE side='buy') buy,
+       sum(price) FILTER (WHERE side='sell') / sum(samples) FILTER (WHERE side='sell') sell,
        sum(price) FILTER (WHERE side='sell') / sum(samples) FILTER (WHERE side='sell')
          - sum(price) FILTER (WHERE side='buy') / sum(samples) FILTER (WHERE side='buy') gap,
        least(sum(traders) FILTER (WHERE side='buy') / sum(samples) FILTER (WHERE side='buy'),
@@ -149,7 +159,14 @@ async function recompute() {
     const margin = x.gap - 0.22;                          // one scrap better on each side
     const enough = margin >= (rate >= POPULAR_PER_DAY ? MIN_POPULAR : MIN_OTHER) - 1e-6;
     const score = enough ? margin * rate * Math.min(1, x.traders / 3) : 0;
-    next.set(x.sku, { score: +score.toFixed(4), marginRef: +margin.toFixed(2), buysPerDay: +buysPerDay.toFixed(2), sellsPerDay: +sellsPerDay.toFixed(2) });
+    next.set(x.sku, {
+      score: +score.toFixed(4),
+      marginRef: +margin.toFixed(2),
+      buyRef: +Number(x.buy).toFixed(2),
+      sellRef: +Number(x.sell).toFixed(2),
+      buysPerDay: +buysPerDay.toFixed(2),
+      sellsPerDay: +sellsPerDay.toFixed(2),
+    });
   }
   scores = next;
 }
@@ -208,5 +225,9 @@ async function main() {
     send({ ok: true, watched: watched.size, live: live.size, days: +days.toFixed(1) });
   }).listen(env.PORT || 3000, "127.0.0.1");
 }
-process.once("SIGTERM", () => save().finally(() => process.exit(0)));
-main().catch((e) => { console.error("startup failed:", e.message); process.exit(1); });
+if (require.main === module) {
+  process.once("SIGTERM", () => save().finally(() => process.exit(0)));
+  main().catch((e) => { console.error("startup failed:", e.message); process.exit(1); });
+}
+
+module.exports = { bookPrice };

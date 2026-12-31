@@ -233,37 +233,6 @@ test("representative sell cluster is rejected when it exceeds both DB and histor
 });
 
 
-test("profit score uses independent traders near both best prices, not distant book depth", () => {
-  const near = price.opportunityScore(
-    [
-      { ref: 100, steamid: "buyer-A" },
-      { ref: 99, steamid: "buyer-B" },
-      { ref: 98, steamid: "buyer-C" }
-    ],
-    [
-      { ref: 130, steamid: "seller-A" },
-      { ref: 131, steamid: "seller-B" },
-      { ref: 132, steamid: "seller-C" }
-    ],
-    true
-  );
-  const distant = price.opportunityScore(
-    [
-      { ref: 100, steamid: "buyer-A" },
-      { ref: 1, steamid: "buyer-B" },
-      { ref: 0.11, steamid: "buyer-C" }
-    ],
-    [
-      { ref: 130, steamid: "seller-A" },
-      { ref: 1000, steamid: "seller-B" },
-      { ref: 2000, steamid: "seller-C" }
-    ],
-    true
-  );
-  assert.ok(near > distant);
-  assert.equal(price.opportunityScore([{ ref: 100, steamid: "A" }], [], true), 0);
-});
-
 test("generated empty-book quotes are modest instead of extreme", () => {
   const result = price.priceOne({
     keyRef: 60,
