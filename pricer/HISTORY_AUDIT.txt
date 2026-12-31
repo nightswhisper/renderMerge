@@ -1,0 +1,68 @@
+AutoPricer V10 - History storage and scenario audit
+==================================================
+
+Pipeline checked
+----------------
+1. priceChecker.js downloads the BPTF snapshot and excludes the configured own SteamIDs.
+2. Native key/metal listings are converted to ref with the current BPTF key reference.
+3. BPTF USD listings are converted with an explicit numeric "k" quote when present,
+   otherwise the configured $1 = 0.5 TF2 keys convention. Their normalized ref values
+   are included once in the raw listing-history log.
+4. PricerEngine2.js records all non-own raw listings in listing_history before range work.
+   On repeated listing IDs, price_ref/last_seen/seen_at are refreshed and seen_count is
+   incremented; first_seen is preserved.
+5. The engine loads up to 2,000 rows for the SKU with last_seen inside the last 30 UTC days.
+6. foldHistory() separates still-live listing identities from disappeared listings.
+7. Daily summary input is built from trusted nearby clusters. Each SteamID gets one vote:
+   best bid per buyer and cheapest ask per seller.
+8. market_history_daily accumulates scan-level medians by UTC date. It preserves the day's
+   highest bid, lowest ask, maximum simultaneous listing/trader depth, and sample count.
+9. The current scan is priced only against daily history loaded before that scan. The just-saved
+   daily row is not reloaded until the next scan, preventing self-validation.
+10. priceOne() chooses strong daily history first, then strong legacy history, then weak
+   candidates. Weak evidence can guide a candidate but cannot authorize a stored-range update.
+11. Listing-history writes are batched in groups of 250 to avoid one MySQL round trip per listing.
+    Listings without a SteamID are not persisted because they cannot contribute independent-trader
+    evidence. The normal live trustBook() and raw anti-flip behavior remain unchanged.
+
+Scenarios exercised
+-------------------
+- Repeated listing observations increase seen_count and preserve first_seen while updating
+  last_seen.
+- The same BPTF listing ID remains the same historical listing after its price is edited.
+- A different listing ID from the same account is not mistakenly treated as the same listing.
+- One account posting 20 listings cannot outweigh one listing each from two other accounts
+  when calculating daily buy/sell consensus or the default sell representative.
+- A single SteamID cannot establish a historical cluster, regardless of its seen_count.
+- Daily summaries with only two traders per day remain weak; strong daily evidence needs
+  at least three traders per qualifying day, or the elevated side-specific buy threshold.
+- Legacy first_seen dates older than 14 days do not create false multi-day recent support.
+- Three independent buyers cannot become strong history for a buy 20% above PriceDB buy;
+  four are required, matching the current buy-side support rule.
+- Weak two-day daily data does not suppress a stronger legacy cluster while the daily table
+  is still accumulating observations.
+- Strong daily data takes precedence over legacy bridge data.
+- Rising, falling, stable, stale, zero-sample, and insufficient-observation trends are tested.
+- Historical buyers can fill an empty buy side while live sellers exist; historical sellers
+  can fill an empty sell side while live buyers exist.
+- Strong two-sided historical-only prices now clear the same 80-point threshold used by the
+  live engine when the spread and all other conditions are safe. The duplicate sell-history
+  score penalty that previously left this case at 79 has been removed.
+- A PriceDB-only fallback remains unclean and cannot overwrite the stored range.
+- Daily upsert SQL retains highest daily buy, lowest daily sell, maximum observed depth, and
+  counts only scans with an actual supported cluster.
+
+Results
+-------
+50/50 automated Node tests pass.
+JavaScript syntax checks pass for PricerEngine2.js, priceChecker.js, lib/price.js, and tests.
+ZIP integrity is checked after packaging.
+
+Database and live-market limitation
+-----------------------------------
+There is no connection to the user's MySQL server or live BPTF account in this audit
+environment. The SQL upsert and migration behavior are reviewed and guarded by tests that
+assert the SQL update contract, but were not executed against the user's actual MySQL server.
+Before production rollout, back up tf2items, run alter_listing_history.sql (it adds the
+(sku,last_seen) index if missing), then run npm test. The market_history_daily schema is
+unchanged, so no daily-history migration is needed.
