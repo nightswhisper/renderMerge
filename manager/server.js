@@ -143,7 +143,17 @@ function createApp(store, opts) {
     return { stored: true, pushed: !!ws, steamid: owner };
   }
 
+  let assigning = null;
+
   async function reassign(reason) {
+    if (assigning) return assigning;
+    assigning = runReassign(reason).finally(() => {
+      assigning = null;
+    });
+    return assigning;
+  }
+
+  async function runReassign(reason) {
     const bots = await store.allBots();
     const prices = await store.prices();
     if (!bots.length || !(prices.items || []).length) return { skipped: true, reason };
@@ -291,8 +301,9 @@ function createApp(store, opts) {
       res.writeHead(404);
       res.end("not found");
     } catch (err) {
-      res.writeHead(500);
-      res.end("error");
+      const message = String(err && err.message || "error").replace(/\s+/g, " ").slice(0, 300);
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end(message || "error");
     }
   });
 

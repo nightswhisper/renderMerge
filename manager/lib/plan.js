@@ -2,13 +2,12 @@
 
 const { roundScrap } = require("./money");
 
-// One backpack.tf listing each. A bank with nothing in stock shows a buy and a sell.
+// One backpack.tf listing until the bot actually holds the item. A bank with
+// stock posts the buy and the sell, so that is two slots.
 function slotCost(listing) {
   const sells = listing.sells ? listing.sells.length : 0;
   const buy = listing.buy ? 1 : 0;
-  if (listing.buy && sells > 0 && listing.stock > 0 && sells === 1 && !listing.killstreak) {
-    return 1;
-  }
+  if (listing.buy && sells > 0 && !(Number(listing.stock) > 0)) return 1;
   return buy + sells;
 }
 
@@ -16,19 +15,31 @@ function scoreOf(item) {
   return Number(item.score) || 0;
 }
 
-// The scorer's score is expected ref profit per day: spread after a scrap of
-// competition, times how often both sides actually trade, times how many
-// independent traders support the price. A wide spread with no trades is 0.
 function listingScore(row) {
   return Number(row && row.score) || 0;
 }
 
+// The scorer's score is expected ref profit per day once both sides have
+// actually traded. A pricer edge with no trades yet is still a rank: three
+// hours of history must not store a profitable item as 0. The paper rank is
+// a quarter of 2% of the edge, so a measured score stays above a quiet gap
+// unless that gap is enormous. Killstreaks and books that do not clear one
+// scrap on each side stay 0 and do not take a slot.
 function stampScore(item, row) {
-  let score = listingScore(row);
   const buy = Number(item.buyRef) || 0;
   const sell = Number(item.sellRef) || 0;
-  if (!item.killstreak && buy > 0 && sell > 0 && sell <= buy + 0.001) score = 0;
-  return Object.assign({}, item, { score });
+  const margin = sell - buy - 0.22;
+  if (item.killstreak || !(buy > 0) || !(sell > 0) || !(margin > 0)) {
+    return Object.assign({}, item, { score: 0 });
+  }
+  const measured = listingScore(row);
+  const buysPerDay = Number(row && row.buysPerDay) || 0;
+  const sellsPerDay = Number(row && row.sellsPerDay) || 0;
+  const rate = Math.min(buysPerDay, sellsPerDay);
+  const speed = rate > 0 ? rate : 0.02;
+  const fromBook = margin * speed * (rate > 0 ? 1 : 0.25);
+  const score = Math.max(measured, fromBook);
+  return Object.assign({}, item, { score: +Math.max(score, 0.0001).toFixed(4) });
 }
 
 function bandDistance(bot, buyRef) {
@@ -131,11 +142,16 @@ function plan(input) {
   }
 
   function place(item, listing) {
-    if (listing.mode === "sell") {
+    const stocked = listing.mode === "sell" || (listing.mode === "bank" && item.owned > 0);
+    if (stocked) {
       const holder = bots.slice().sort((a, b) =>
         (Number(b.stock[item.sku]) || 0) - (Number(a.stock[item.sku]) || 0)
       )[0];
-      if (holder && placeOn(holder, listing)) return holder;
+      if (holder && (Number(holder.stock[item.sku]) || 0) > 0 && placeOn(holder, listing)) return holder;
+      if (listing.mode === "sell") {
+        notes.push(item.name + " had no free listing slot.");
+        return null;
+      }
     }
     const order = bots.slice().sort((a, b) => {
       const da = bandDistance(a, item.payRef || 0);
@@ -178,17 +194,17 @@ function plan(input) {
   }
 
   const ranked = items
-    .filter((item) => !item.killstreak && !placed.has(item.sku) && item.payRef > 0 && item.score > 0)
+    .filter((item) => !item.killstreak && !placed.has(item.sku) && item.payRef > 0 && item.sellRef > item.payRef && item.score > 0)
     .sort((a, b) => b.score - a.score || a.payRef - b.payRef);
   for (const item of ranked) {
     const listing = {
       sku: item.sku,
       name: item.name,
-      mode: "buy",
+      mode: "bank",
       stock: 0,
-      killstreak: item.killstreak,
+      killstreak: false,
       buy: { ref: item.payRef },
-      sells: [],
+      sells: [{ ref: item.sellRef, count: 1 }],
     };
     if (place(item, listing)) placed.add(item.sku);
   }

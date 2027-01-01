@@ -136,23 +136,64 @@ function pgStore(pool) {
       }));
     },
     async savePrices(next) {
-      await pool.query("DELETE FROM fleet_prices");
+      const bySku = new Map();
       for (const item of next.items || []) {
-        await pool.query(
-          `INSERT INTO fleet_prices (sku, name, buy_ref, sell_ref, score, killstreak, base_buy_ref, combos, owned_combos)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb)`,
-          [
-            String(item.sku), item.name || "", Number(item.buyRef) || 0, Number(item.sellRef) || 0,
-            Number(item.score) || 0, !!item.killstreak, Number(item.baseBuyRef) || 0,
-            JSON.stringify(item.combos || []), JSON.stringify(item.ownedCombos || []),
-          ]
-        );
+        const sku = String(item && item.sku || "");
+        if (sku) bySku.set(sku, item);
       }
-      await pool.query(
-        `INSERT INTO fleet_meta (key, value) VALUES ('key', $1::jsonb)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-        [JSON.stringify({ keyRef: Number(next.keyRef) || 0 })]
-      );
+      const items = [...bySku.values()].map((item) => ({
+        sku: String(item.sku),
+        name: item.name || "",
+        buy_ref: Number(item.buyRef) || 0,
+        sell_ref: Number(item.sellRef) || 0,
+        score: Number(item.score) || 0,
+        killstreak: !!item.killstreak,
+        base_buy_ref: Number(item.baseBuyRef) || 0,
+        combos: item.combos || [],
+        owned_combos: item.ownedCombos || [],
+      }));
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        for (let i = 0; i < items.length; i += 400) {
+          const slice = items.slice(i, i + 400);
+          await client.query(
+            `INSERT INTO fleet_prices (sku, name, buy_ref, sell_ref, score, killstreak, base_buy_ref, combos, owned_combos)
+             SELECT sku, name, buy_ref, sell_ref, score, killstreak, base_buy_ref,
+                    COALESCE(combos, '[]'::jsonb), COALESCE(owned_combos, '[]'::jsonb)
+             FROM jsonb_to_recordset($1::jsonb) AS t(
+               sku text, name text, buy_ref real, sell_ref real, score real,
+               killstreak boolean, base_buy_ref real, combos jsonb, owned_combos jsonb
+             )
+             ON CONFLICT (sku) DO UPDATE SET
+               name = EXCLUDED.name,
+               buy_ref = EXCLUDED.buy_ref,
+               sell_ref = EXCLUDED.sell_ref,
+               score = EXCLUDED.score,
+               killstreak = EXCLUDED.killstreak,
+               base_buy_ref = EXCLUDED.base_buy_ref,
+               combos = EXCLUDED.combos,
+               owned_combos = EXCLUDED.owned_combos`,
+            [JSON.stringify(slice)]
+          );
+        }
+        if (items.length) {
+          await client.query("DELETE FROM fleet_prices WHERE NOT (sku = ANY($1::text[]))", [items.map((row) => row.sku)]);
+        } else {
+          await client.query("DELETE FROM fleet_prices");
+        }
+        await client.query(
+          `INSERT INTO fleet_meta (key, value) VALUES ('key', $1::jsonb)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+          [JSON.stringify({ keyRef: Number(next.keyRef) || 0 })]
+        );
+        await client.query("COMMIT");
+      } catch (err) {
+        try { await client.query("ROLLBACK"); } catch (ignore) { /* the connection is already dead */ }
+        throw err;
+      } finally {
+        client.release();
+      }
     },
     async upsertPrice(item) {
       await pool.query(

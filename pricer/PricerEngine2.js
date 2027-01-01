@@ -235,11 +235,17 @@ async function logListings(itemId, sku, listings) {
     }
     if (!rows.length) return;
 
+    // Postgres rejects an INSERT whose ON CONFLICT key appears twice. A snapshot
+    // can list the same backpack.tf id on two rows; the later price wins.
+    const unique = new Map();
+    for (const row of rows) unique.set(String(row[0]), row);
+    const clean = [...unique.values()];
+
     // Batch upserts instead of issuing one round trip per listing. A snapshot can contain
     // many orders; batching keeps history collection from slowing the pricing loop.
     const batchSize = 250;
-    for (let offset = 0; offset < rows.length; offset += batchSize) {
-        const batch = rows.slice(offset, offset + batchSize);
+    for (let offset = 0; offset < clean.length; offset += batchSize) {
+        const batch = clean.slice(offset, offset + batchSize);
         await pool.query(
             `INSERT INTO listing_history
                 (listing_id, item_id, sku, intent, price_ref, keys_part, metal_part, steamid, seen_at, first_seen, last_seen, seen_count)
