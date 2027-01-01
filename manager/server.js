@@ -34,7 +34,7 @@ function createApp(store, opts) {
       if (!response.ok) return scoreCache.map;
       const body = await response.json();
       const map = new Map();
-      for (const row of body.items || []) map.set(String(row.name || ""), row);
+      for (const row of body.items || []) map.set(String(row.name || "").trim().toLowerCase(), row);
       scoreCache = { at: Date.now(), map };
       return map;
     } catch (err) {
@@ -50,7 +50,7 @@ function createApp(store, opts) {
       const prev = (current.items || []).find((row) => row.sku === item.sku);
       return Object.assign({}, item, { score: prev ? Number(prev.score) || 0 : 0 });
     }
-    return stampScore(item, map.get(String(item.name || "")));
+    return stampScore(item, map.get(String(item.name || "").trim().toLowerCase()));
   }
 
   function send(ws, body) {
@@ -128,7 +128,7 @@ function createApp(store, opts) {
     const map = await scorerScoreMap();
     if (map) {
       for (const item of prices.items) {
-        item.score = stampScore(item, map.get(String(item.name || ""))).score;
+        item.score = stampScore(item, map.get(String(item.name || "").trim().toLowerCase())).score;
       }
       await store.savePrices(prices);
     }
