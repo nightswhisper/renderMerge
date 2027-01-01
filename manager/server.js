@@ -2,7 +2,7 @@
 
 const http = require("http");
 const { WebSocketServer } = require("ws");
-const { plan } = require("./lib/plan");
+const { plan, stampScore } = require("./lib/plan");
 const { chooseMoves } = require("./lib/moves");
 const { reviewOffer } = require("./lib/antiloop");
 const { onBuy, onSell } = require("./lib/cost");
@@ -34,7 +34,7 @@ function createApp(store, opts) {
       if (!response.ok) return scoreCache.map;
       const body = await response.json();
       const map = new Map();
-      for (const row of body.items || []) map.set(String(row.name || ""), Number(row.score) || 0);
+      for (const row of body.items || []) map.set(String(row.name || ""), row);
       scoreCache = { at: Date.now(), map };
       return map;
     } catch (err) {
@@ -50,7 +50,7 @@ function createApp(store, opts) {
       const prev = (current.items || []).find((row) => row.sku === item.sku);
       return Object.assign({}, item, { score: prev ? Number(prev.score) || 0 : 0 });
     }
-    return Object.assign({}, item, { score: map.get(String(item.name || "")) || 0 });
+    return stampScore(item, map.get(String(item.name || "")));
   }
 
   function send(ws, body) {
@@ -127,7 +127,9 @@ function createApp(store, opts) {
     if (!bots.length || !(prices.items || []).length) return { skipped: true, reason };
     const map = await scorerScoreMap();
     if (map) {
-      for (const item of prices.items) item.score = map.get(String(item.name || "")) || 0;
+      for (const item of prices.items) {
+        item.score = stampScore(item, map.get(String(item.name || ""))).score;
+      }
       await store.savePrices(prices);
     }
     const body = plan({

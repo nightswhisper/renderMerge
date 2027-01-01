@@ -16,6 +16,26 @@ function scoreOf(item) {
   return Number(item.score) || 0;
 }
 
+// The scorer's score is expected ref profit per day. It is 0 when the book
+// has not completed a round trip yet, even if the spread is real. A margin
+// of at least 1 ref (the scorer's own quiet-item bar) still gets a tiny rank
+// so empty slots fill, always under any item that has actually traded.
+function listingScore(row) {
+  const proven = Number(row && row.score) || 0;
+  if (proven > 0) return proven;
+  const margin = Number(row && row.marginRef);
+  if (margin >= 1) return margin / 1e6;
+  return 0;
+}
+
+function stampScore(item, row) {
+  let score = listingScore(row);
+  const buy = Number(item.buyRef) || 0;
+  const sell = Number(item.sellRef) || 0;
+  if (!item.killstreak && buy > 0 && sell > 0 && sell <= buy + 0.001) score = 0;
+  return Object.assign({}, item, { score });
+}
+
 function bandDistance(bot, buyRef) {
   if (buyRef >= bot.bandMin && buyRef <= bot.bandMax) return 0;
   if (buyRef < bot.bandMin) return bot.bandMin - buyRef;
@@ -210,4 +230,4 @@ function plan(input) {
   };
 }
 
-module.exports = { plan, slotCost, scoreOf, affordableBuy };
+module.exports = { plan, slotCost, scoreOf, affordableBuy, listingScore, stampScore };

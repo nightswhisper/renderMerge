@@ -3,7 +3,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { WebSocket } = require("ws");
-const { plan } = require("../lib/plan");
+const { plan, listingScore, stampScore } = require("../lib/plan");
 const { chooseMoves } = require("../lib/moves");
 const { reviewOffer } = require("../lib/antiloop");
 const { onBuy, sellFloor } = require("../lib/cost");
@@ -17,6 +17,27 @@ const DAY = 24 * 60 * 60 * 1000;
 function bots(rows) {
   return rows.map((row) => ({ steamid: row[0], name: row[1], pureRef: row[2], stock: row[3] || {} }));
 }
+
+test("a real scorer margin with no completed trades still ranks, a thin one does not", () => {
+  assert.equal(listingScore({ score: 4, marginRef: 2 }), 4);
+  const quiet = listingScore({ score: 0, marginRef: 12.5 });
+  assert.ok(quiet > 0 && quiet < 0.01);
+  assert.equal(listingScore({ score: 0, marginRef: 0.4 }), 0);
+  assert.equal(listingScore({ score: 0 }), 0);
+  assert.equal(stampScore({ sku: "loss", buyRef: 10, sellRef: 8 }, { score: 0, marginRef: 5 }).score, 0);
+  assert.ok(stampScore({ sku: "gain", buyRef: 10, sellRef: 20 }, { score: 0, marginRef: 5 }).score > 0);
+  const result = plan({
+    slotsPerBot: 70,
+    bots: bots([["76561198000000001", "a", 400]]),
+    items: [
+      stampScore({ sku: "quiet", name: "Quiet", buyRef: 4, sellRef: 8 }, { score: 0, marginRef: 3 }),
+      stampScore({ sku: "thin", name: "Thin", buyRef: 4, sellRef: 8 }, { score: 0, marginRef: 0.2 }),
+      stampScore({ sku: "proven", name: "Proven", buyRef: 4, sellRef: 6 }, { score: 2, marginRef: 1 }),
+    ],
+  });
+  const skus = result.bots.flatMap((bot) => bot.listings.map((row) => row.sku));
+  assert.deepEqual(skus, ["proven", "quiet"]);
+});
 
 test("a buy over 20% of all pure is not listed", () => {
   const result = plan({
