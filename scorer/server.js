@@ -8,7 +8,7 @@ const WS_URL = env.WS_URL || "wss://ws.backpack.tf/events";
 const MIN = Number(env.MINUTE_MS) || 60000;          // lowered only for tests
 const WAIT = 30 * MIN;                                // time a removed listing has to come back
 const OWN = new Set((env.OWN_STEAMIDS || "76561199793316805,76561199784536114,76561199245800416,76561198781127521,76561198781776522").split(","));
-const POPULAR_PER_DAY = 2, MIN_POPULAR = 0.33, MIN_OTHER = 1, READY_DAYS = 7;
+const READY_DAYS = 7;
 
 const url = String(env.DATABASE_URL || "").replace(/([?&])sslmode=[^&]*/g, "$1").replace(/[?&]$/, "");
 const pool = new Pool({ connectionString: url, max: 2, ssl: url ? { rejectUnauthorized: false } : false });
@@ -19,6 +19,7 @@ const live = new Map();     // listing id -> listing
 const gone = new Map();     // listing id -> removed listing waiting to be judged
 const bought = new Map();   // steamid|sku -> until when a new sell listing confirms a buy
 const removals = new Map(); // steamid -> recent removal times
+const appearances = new Map(); // steamid -> recent new-listing times
 const offline = new Map();  // steamid -> ignore removals until
 let fills = new Map();      // sku|side -> count not yet saved
 
@@ -51,15 +52,31 @@ function onUpdate(p) {
   }
   const who = steamid + "|" + sku;
   if (side === "sell" && !old && bought.get(who) > now) { fill(sku, "buy", 0.5); bought.delete(who); }
+  if (!old) {
+    const posted = (appearances.get(steamid) || []).filter((t) => now - t < 2 * MIN);
+    posted.push(now);
+    appearances.set(steamid, posted);
+    // One new listing is demand. A bot switching its whole book on is not.
+    if (posted.length < 8) fill(sku, side, 0.15);
+  }
   live.set(p.id, l);
+}
+
+function accountOffline(times, liveListings, now) {
+  const at = Number(now) || Date.now();
+  const wide = (times || []).filter((t) => at - t < 10 * MIN);
+  const burstN = wide.filter((t) => at - t < 2 * MIN).length;
+  if (burstN >= 5 || wide.length >= 8) return true;
+  return liveListings >= 4 && wide.length >= Math.ceil(liveListings * 0.6);
 }
 
 function onDelete(p) {
   const steamid = String(p.steamid), now = Date.now();
-  const times = (removals.get(steamid) || []).filter((t) => now - t < 2 * MIN);
+  const times = (removals.get(steamid) || []).filter((t) => now - t < 10 * MIN);
   times.push(now);
   removals.set(steamid, times);
-  if (times.length >= 5) offline.set(steamid, now + WAIT); // whole account went offline
+  const stillUp = [...live.values()].filter((l) => l.steamid === steamid).length;
+  if (accountOffline(times, stillUp, now)) offline.set(steamid, now + WAIT);
   const l = live.get(p.id);
   if (!l) return;
   live.delete(p.id);
@@ -73,16 +90,15 @@ function judge() {
     if (now - g.at < WAIT) continue;
     gone.delete(id);
     if (now - g.counted < 2 * WAIT) continue; // already counted from its stock number
-    fill(g.sku, g.side, 0.5);
+    fill(g.sku, g.side, 0.25);
     if (g.side === "buy") bought.set(g.steamid + "|" + g.sku, now + 360 * MIN);
   }
   for (const [id, l] of live) if (now - l.seen > 2880 * MIN) live.delete(id);
   for (const [k, t] of bought) if (t < now) bought.delete(k);
-  for (const [k, t] of removals) if (now - t[t.length - 1] > 2 * MIN) removals.delete(k);
+  for (const [k, t] of removals) if (now - t[t.length - 1] > 10 * MIN) removals.delete(k);
+  for (const [k, t] of appearances) if (!t.length || now - t[t.length - 1] > 2 * MIN) appearances.delete(k);
 }
 
-// Median of the best three traders. One extreme quote cannot set the price.
-// Two quotes use their average; the worse one alone would invent a spread.
 function median(sorted) {
   const n = sorted.length;
   if (!n) return 0;
@@ -90,11 +106,55 @@ function median(sorted) {
   return (sorted[Math.floor(mid)] + sorted[Math.ceil(mid)]) / 2;
 }
 
+// Median of the traders actually competing. A quote far from the best price
+// is not the market: averaging a 10 ref sell with a 1000 ref sell invents a
+// price nobody trades at.
 function bookPrice(list, best) {
   const per = new Map();
   for (const l of list) if (!per.has(l.steamid) || best(l.ref, per.get(l.steamid)) < 0) per.set(l.steamid, l.ref);
-  const top = [...per.values()].sort(best).slice(0, 3);
-  return { price: median(top), traders: per.size };
+  const ranked = [...per.values()].sort(best);
+  if (!ranked.length) return { price: 0, traders: 0 };
+  const top = ranked[0];
+  const lowerBetter = best(top, top + 1) < 0;
+  const band = Math.max(0.44, Math.abs(top) * 0.25);
+  const cluster = ranked.filter((price) => lowerBetter ? price <= top + band + 1e-9 : price >= top - band - 1e-9).slice(0, 3);
+  return { price: median(cluster), traders: cluster.length };
+}
+
+// Expected ref profit per day. Margin is the gap left after beating the live
+// book by one scrap on each side. Rate is the slower of the two sides, because
+// a round trip needs both. One trader is a quote, not a market.
+function scoreItem(x, days) {
+  const d = Math.max(Number(days) || 0, 1);
+  const buy = Number(x.buy) || 0;
+  const sell = Number(x.sell) || 0;
+  const buys = Number(x.buys) || 0;
+  const sells = Number(x.sells) || 0;
+  const buysPerDay = buys / d;
+  const sellsPerDay = sells / d;
+  const rate = Math.min(buysPerDay, sellsPerDay);
+  const traders = Number(x.traders) || 0;
+  const margin = sell - buy - 0.22;
+  const depth = traders >= 3 ? 1 : traders >= 2 ? 0.6 : traders >= 1 ? 0.25 : 0;
+  let raw = margin > 0 && rate > 0 ? margin * rate * depth : 0;
+  // Both prices exist and the market is actually moving (a listing went up,
+  // a stock number changed, one side filled) but a full round trip is not
+  // measured yet. Rank it under a proven item. A fat spread with no traction
+  // stays 0: that is not trade volume.
+  const touch = buys + sells;
+  if (margin > 0 && traders >= 2 && touch > 0 && rate === 0) {
+    const activity = Math.min(touch / d, 1);
+    const prior = margin * 0.25 * depth * Math.max(activity, 0.2);
+    if (prior > raw) raw = prior;
+  }
+  return {
+    score: raw >= 0.01 ? +raw.toFixed(4) : 0,
+    marginRef: +margin.toFixed(2),
+    buyRef: +buy.toFixed(2),
+    sellRef: +sell.toFixed(2),
+    buysPerDay: +buysPerDay.toFixed(2),
+    sellsPerDay: +sellsPerDay.toFixed(2),
+  };
 }
 
 // Each side is sampled on its own, so an empty side keeps its recent average price.
@@ -140,34 +200,23 @@ async function recompute() {
   const up = await pool.query("SELECT coalesce(sum(minutes),0) m FROM scorer_uptime WHERE day > current_date - 14");
   days = Number(up.rows[0].m) / 1440;
   const r = await pool.query(`
-    SELECT s.sku, s.buy, s.sell, s.gap, s.traders, coalesce(f.buys,0) buys, coalesce(f.sells,0) sells FROM
+    SELECT s.sku, s.buy, s.sell, s.traders, coalesce(f.buys,0) buys, coalesce(f.sells,0) sells FROM
     (SELECT sku,
-       sum(price) FILTER (WHERE side='buy') / sum(samples) FILTER (WHERE side='buy') buy,
-       sum(price) FILTER (WHERE side='sell') / sum(samples) FILTER (WHERE side='sell') sell,
-       sum(price) FILTER (WHERE side='sell') / sum(samples) FILTER (WHERE side='sell')
-         - sum(price) FILTER (WHERE side='buy') / sum(samples) FILTER (WHERE side='buy') gap,
-       least(sum(traders) FILTER (WHERE side='buy') / sum(samples) FILTER (WHERE side='buy'),
-             sum(traders) FILTER (WHERE side='sell') / sum(samples) FILTER (WHERE side='sell')) traders
-     FROM scorer_prices WHERE day > current_date - 14 GROUP BY sku
+       sum(price * w) FILTER (WHERE side='buy') / nullif(sum(samples * w) FILTER (WHERE side='buy'), 0) buy,
+       sum(price * w) FILTER (WHERE side='sell') / nullif(sum(samples * w) FILTER (WHERE side='sell'), 0) sell,
+       least(sum(traders * w) FILTER (WHERE side='buy') / nullif(sum(samples * w) FILTER (WHERE side='buy'), 0),
+             sum(traders * w) FILTER (WHERE side='sell') / nullif(sum(samples * w) FILTER (WHERE side='sell'), 0)) traders
+     FROM (
+       SELECT sku, side, price, traders, samples,
+              exp(-ln(2) * (current_date - day) / 4.0) AS w
+       FROM scorer_prices WHERE day > current_date - 14
+     ) weighted
+     GROUP BY sku
      HAVING count(DISTINCT side) = 2) s
     LEFT JOIN (SELECT sku, sum(n) FILTER (WHERE side='buy') buys, sum(n) FILTER (WHERE side='sell') sells
        FROM scorer_fills WHERE day > current_date - 14 GROUP BY sku) f USING (sku)`);
   const next = new Map();
-  for (const x of r.rows) {
-    const d = Math.max(days, 1), buysPerDay = x.buys / d, sellsPerDay = x.sells / d;
-    const rate = Math.min(buysPerDay, sellsPerDay);       // a trade needs a buy and a sale
-    const margin = x.gap - 0.22;                          // one scrap better on each side
-    const enough = margin >= (rate >= POPULAR_PER_DAY ? MIN_POPULAR : MIN_OTHER) - 1e-6;
-    const score = enough ? margin * rate * Math.min(1, x.traders / 3) : 0;
-    next.set(x.sku, {
-      score: +score.toFixed(4),
-      marginRef: +margin.toFixed(2),
-      buyRef: +Number(x.buy).toFixed(2),
-      sellRef: +Number(x.sell).toFixed(2),
-      buysPerDay: +buysPerDay.toFixed(2),
-      sellsPerDay: +sellsPerDay.toFixed(2),
-    });
-  }
+  for (const x of r.rows) next.set(x.sku, scoreItem(x, days));
   scores = next;
 }
 
@@ -230,4 +279,4 @@ if (require.main === module) {
   main().catch((e) => { console.error("startup failed:", e.message); process.exit(1); });
 }
 
-module.exports = { bookPrice };
+module.exports = { bookPrice, scoreItem, accountOffline };

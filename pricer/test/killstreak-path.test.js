@@ -72,9 +72,9 @@ test("a killstreak row writes keys and refs and does not touch warpaint columns"
     },
   });
   const horns = result.sheet.find((row) => row.side === "buy" && row.effect === "Fire Horns" && row.sheen === "Team Shine");
-  assert.equal(horns.keys, 60);
-  assert.equal(horns.metal, 0);
-  assert.equal(horns.isPremium, 1);
+  assert.equal(horns.isPremium, 0);
+  const mean = result.sheet.find((row) => row.side === "sell" && row.effect === "Hypno Beam" && row.sheen === "Mean Green");
+  assert.equal(mean.isPremium, 0);
   const sql = pool.calls.join("\n");
   assert.match(sql, /INSERT INTO ks_prices/);
   assert.match(sql, /INSERT INTO ks_history/);

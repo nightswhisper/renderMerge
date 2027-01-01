@@ -15,6 +15,22 @@ const DAYS_TO_KEEP = 2;
 // One trader naming a combo is not a market. A premium needs two independent quotes.
 const MIN_PREMIUM_SAMPLES = 2;
 
+// Market tiers, not 49 separate prices. Mean Green is junk even next to Fire
+// Horns or Tornado. Team Shine, Villainous Violet and Hot Rod carry a premium
+// with any effect. Fire Horns and Tornado also carry one on Mandarin,
+// Agonizing Emerald and Deadly Daffodil. Hypno-Beam, Flames, Incinerator,
+// Cerebral Discharge and Singularity do not, unless the sheen itself is premium.
+const PREMIUM_SHEENS = new Set(["Team Shine", "Villainous Violet", "Hot Rod"]);
+const GOD_EFFECTS = new Set(["Fire Horns", "Tornado"]);
+const MID_SHEENS = new Set(["Mandarin", "Agonizing Emerald", "Deadly Daffodil"]);
+
+function allowedPremium(effect, sheen) {
+  if (!effect || !sheen || effect === "OTHER" || sheen === "ANY" || sheen === "Mean Green") return false;
+  if (PREMIUM_SHEENS.has(sheen)) return true;
+  if (GOD_EFFECTS.has(effect) && MID_SHEENS.has(sheen)) return true;
+  return false;
+}
+
 function pair(keys, metal) {
   return {
     keys: Math.round(Number(keys) || 0),
@@ -110,10 +126,7 @@ function classifySide(observations, side, keyRef) {
   // a handful of "other combos at 5k" lines pull a 4.6k any-combo base up.
   if (otherQuote && (otherQuote.samples || 0) >= 3) {
     const base = { ...pair(otherQuote.keys, otherQuote.metal), samples: otherQuote.samples, source: "live" };
-    const baseRef = refOf(base, keyRef);
-    const premiums = quotes.filter(
-      (row) => (row.samples || 0) >= MIN_PREMIUM_SAMPLES && refOf(row, keyRef) > baseRef + Number(keyRef) * FLOOR_GAP_KEYS + 0.001
-    );
+    const premiums = quotes.filter((row) => keepPremium(row, base, keyRef));
     return { base, premiums };
   }
 
@@ -122,10 +135,7 @@ function classifySide(observations, side, keyRef) {
   const cluster = quotes.filter((row) => refOf(row, keyRef) <= ceiling + 0.001);
   if (otherQuote && refOf(otherQuote, keyRef) <= ceiling + 0.001) cluster.push(otherQuote);
   const base = { ...pair(lowerMiddle(cluster, keyRef).keys, lowerMiddle(cluster, keyRef).metal), samples: cluster.reduce((n, row) => n + (row.samples || 1), 0), source: "live" };
-  const baseRef = refOf(base, keyRef);
-  const premiums = quotes.filter(
-    (row) => (row.samples || 0) >= MIN_PREMIUM_SAMPLES && refOf(row, keyRef) > baseRef + Number(keyRef) * FLOOR_GAP_KEYS + 0.001
-  );
+  const premiums = quotes.filter((row) => keepPremium(row, base, keyRef));
   return { base, premiums };
 }
 
@@ -199,6 +209,12 @@ function aboveBase(quote, base, keyRef) {
   return refOf(quote, keyRef) > refOf(base, keyRef) + Number(keyRef) * FLOOR_GAP_KEYS + 0.001;
 }
 
+function keepPremium(row, base, keyRef) {
+  return allowedPremium(row.effect, row.sheen)
+    && (row.samples || 0) >= MIN_PREMIUM_SAMPLES
+    && aboveBase(row, base, keyRef);
+}
+
 function adjustSide(live, daily, side, keyRef, today) {
   const history = recentDays(daily, today);
   const base = adjustBase(live.base, daysFor(history, "BASE", "ANY", side), keyRef);
@@ -207,6 +223,7 @@ function adjustSide(live, daily, side, keyRef, today) {
 
   for (const row of live.premiums) {
     seen.add(row.effect + "\0" + row.sheen);
+    if (!allowedPremium(row.effect, row.sheen)) continue;
     const days = daysFor(history, row.effect, row.sheen, side);
     let chosen = { ...pair(row.keys, row.metal), samples: row.samples || 0, source: "live" };
     if (days.length >= DAYS_TO_OVERRIDE) {
@@ -221,6 +238,7 @@ function adjustSide(live, daily, side, keyRef, today) {
   for (const key of keys) {
     if (seen.has(key)) continue;
     const [effect, sheen] = key.split("\0");
+    if (!allowedPremium(effect, sheen)) continue;
     const days = daysFor(history, effect, sheen, side);
     if (days.length < DAYS_TO_KEEP) continue;
     const chosen = fromHistory(days, keyRef);
@@ -278,6 +296,7 @@ module.exports = {
   priceObservations,
   refOf,
   pair,
+  allowedPremium,
   FLOOR_GAP_KEYS,
   SPIKE_PCT,
 };

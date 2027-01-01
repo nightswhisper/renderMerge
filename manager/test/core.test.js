@@ -49,7 +49,7 @@ test("a buy over 20% of all pure is not listed", () => {
   assert.match(result.skipped[0].reason, /20%/);
 });
 
-test("a killstreak stays listed when only one combo is over 20% of all pure", () => {
+test("killstreak listings stay off until pricing is trusted", () => {
   const item = {
     sku: "kit",
     name: "Professional Killstreak Rocket Launcher Kit",
@@ -67,7 +67,7 @@ test("a killstreak stays listed when only one combo is over 20% of all pure", ()
   const result = plan({
     slotsPerBot: 70,
     maxBuyShare: 0.2,
-    bots: bots([["76561198000000001", "a", 100]]),
+    bots: bots([["76561198000000001", "a", 100, { kit: 1 }]]),
     items: [item, {
       sku: "god",
       name: "Too Expensive Kit",
@@ -77,19 +77,18 @@ test("a killstreak stays listed when only one combo is over 20% of all pure", ()
       baseBuyRef: 30,
       score: 9,
       combos: [{ effect: "Fire Horns", sheen: "Hot Rod", ref: 80 }],
+    }, {
+      sku: "paint",
+      name: "Leopard Printed War Paint",
+      buyRef: 4,
+      sellRef: 6,
+      score: 2,
     }],
   });
-  assert.equal(result.buyCap, 20);
-  decorate(result, [item], new Map(), Date.now(), 70);
-  const listing = result.bots[0].listings.find((row) => row.sku === "kit");
-  assert.equal(listing.buy.ref, 10);
-  assert.equal(listing.combos.find((row) => row.sheen === "Team Shine").overCap, true);
-  assert.match(listing.buy.note, /purr~/);
-  assert.match(listing.buy.note, /base /);
-  assert.match(listing.buy.note, /FL\+HR/);
-  assert.doesNotMatch(listing.buy.note, /FH\+TS/);
-  assert.ok(listing.buy.note.length <= 200);
-  assert.match(result.skipped.find((row) => row.sku === "god").reason, /20%/);
+  assert.equal(result.bots[0].listings.length, 1);
+  assert.equal(result.bots[0].listings[0].sku, "paint");
+  assert.match(result.skipped.find((row) => row.sku === "kit").reason, /Killstreak listings are off/);
+  assert.match(result.skipped.find((row) => row.sku === "god").reason, /Killstreak listings are off/);
   const buy = plainBuy("Team Shine War Paint", 280, 70);
   const sell = plainSell("Team Shine War Paint", 350, 70);
   assert.match(buy, /purr~ ✅🐈 hello/);
@@ -331,7 +330,7 @@ test("the socket rejects a bad token and sends listings after hello", async () =
   await new Promise((resolve) => setTimeout(resolve, 50));
 });
 
-test("a live price updates the owning bot, including killstreak combos, and does not move it", async () => {
+test("a live killstreak price is stored and taken off the bots", async () => {
   const store = memoryStore();
   const app = createApp(store, {
     token: "secret-token",
@@ -373,59 +372,49 @@ test("a live price updates the owning bot, including killstreak combos, and does
   });
 
   const ws = new WebSocket("ws://127.0.0.1:" + port + "/bot");
-  const price = await new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     ws.on("open", () => {
       ws.send(JSON.stringify({ type: "hello", token: "secret-token", steamid: "76561198000000001", name: "a" }));
       setTimeout(() => ws.send(JSON.stringify({ type: "state", pureRef: 400, stock: { kit: 1 } })), 30);
     });
-    ws.on("message", async (raw) => {
-      const msg = JSON.parse(raw.toString());
-      if (msg.type !== "sync" || !msg.listings.length) return;
-      const response = await fetch(base + "/price", {
-        method: "POST",
-        headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
-        body: JSON.stringify({
-          sku: "kit",
-          name: "Professional Killstreak Rocket Launcher Kit",
-          killstreak: true,
-          keyRef: 72,
-          buyRef: 60,
-          sellRef: 22,
-          baseBuyRef: 22,
-          baseSellRef: 30,
-          score: 0.4,
-          combos: [
-            { effect: "Fire Horns", sheen: "Team Shine", ref: 60 },
-            { effect: "Fire Horns", sheen: "Hot Rod", ref: 22 },
-          ],
-          sellCombos: [
-            { effect: "Fire Horns", sheen: "Team Shine", ref: 80 },
-          ],
-        }),
-      });
-      assert.equal(response.status, 200);
-    });
     ws.on("message", (raw) => {
       const msg = JSON.parse(raw.toString());
-      if (msg.type === "price") resolve(msg);
+      if (msg.type === "sync" && msg.listings.some((row) => row.sku === "paint")) resolve();
     });
     ws.on("error", reject);
-    setTimeout(() => reject(new Error("no live price")), 2000);
+    setTimeout(() => reject(new Error("no listings")), 2000);
   });
 
-  assert.equal(price.listing.sku, "kit");
-  assert.equal(price.listing.buy.ref, 60);
-  assert.equal(price.listing.baseBuyRef, 22);
-  assert.equal(price.listing.combos.find((row) => row.sheen === "Team Shine").ref, 60);
-  assert.equal(price.listing.sells.find((row) => row.sheen === "Team Shine").ref, 80);
-  assert.equal(price.keyRef, 72);
+  const response = await fetch(base + "/price", {
+    method: "POST",
+    headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+    body: JSON.stringify({
+      sku: "kit",
+      name: "Professional Killstreak Rocket Launcher Kit",
+      killstreak: true,
+      keyRef: 72,
+      buyRef: 60,
+      sellRef: 22,
+      baseBuyRef: 22,
+      baseSellRef: 30,
+      score: 0.4,
+      combos: [
+        { effect: "Fire Horns", sheen: "Team Shine", ref: 60 },
+      ],
+      sellCombos: [
+        { effect: "Fire Horns", sheen: "Team Shine", ref: 80 },
+      ],
+    }),
+  });
+  assert.equal(response.status, 200);
   const saved = await store.plan();
-  assert.equal(saved.body.bots[0].steamid, "76561198000000001");
-  const kit = saved.body.bots[0].listings.find((row) => row.sku === "kit");
-  const paint = saved.body.bots[0].listings.find((row) => row.sku === "paint");
-  assert.equal(kit.buy.ref, 60);
-  assert.equal(paint.buy.ref, 10);
-  assert.ok(paint.combos.length === 0);
+  const listed = saved.body.bots[0].listings.map((row) => row.sku);
+  assert.deepEqual(listed, ["paint"]);
+  assert.equal(saved.body.bots[0].listings[0].buy.ref, 10);
+  const prices = await store.prices();
+  const kit = prices.items.find((row) => row.sku === "kit");
+  assert.equal(kit.killstreak, true);
+  assert.equal(kit.baseBuyRef, 22);
   ws.close();
   app.close();
   await new Promise((resolve) => setTimeout(resolve, 50));

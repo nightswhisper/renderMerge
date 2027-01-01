@@ -116,8 +116,13 @@ function observationsFromListing(listing, ctx) {
   // The listing price is not that combo's price. Treat it as any-combo.
   const vague = !described.length && /other\s*combo|less\s*for/i.test(listing.details || "");
 
+  const describedSpecific = described.some((parsed) => parsed.effect && parsed.effect !== "OTHER");
   const attr = attributeCombo(item);
-  if (!vague && attr && !rows.some((r) => r.effect === attr.effect && r.sheen === attr.sheen)) {
+  // The number on the card is the headline of whatever the description priced.
+  // Copying it onto the kit in the listing is how Hypno-Beam + Mandarin
+  // inherited a Fire Horns price. Attributes are the price only when the
+  // seller did not name any other combo.
+  if (!vague && !describedSpecific && attr && !rows.some((r) => r.effect === attr.effect && r.sheen === attr.sheen)) {
     rows.push(row(ctx, listing, attr.effect, attr.sheen, currencies.keys, currencies.metal, false, "attributes", side));
   }
 

@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test pricer/test/*.js scorer/book.test.js manager/test/core.test.js"
+    "test": "node --test pricer/test/*.js scorer/book.test.js manager/bot/gate.test.js manager/test/core.test.js"
   },
   "engines": {
     "node": ">=20"

@@ -61,13 +61,18 @@ test("the same cheap combo is accepted at its own price", () => {
   assert.equal(result.report[0].ref, 6);
 });
 
-test("an unknown combo is declined, never priced as the headline", () => {
+test("an unlisted combo is bought at the base, never the headline", () => {
   const result = gate.review(offer({
     theirGoods: [kit(1, 2003)],
     ourPure: { refined: 20 },
   }));
-  assert.equal(result.action, "decline");
-  assert.equal(result.reason, "UNPRICED_BUY");
+  assert.equal(result.action, "counter");
+  assert.equal(result.ourPayScrap, gate.toScrap(4));
+  const fair = gate.review(offer({
+    theirGoods: [kit(1, 2003)],
+    ourPure: { refined: 4 },
+  }));
+  assert.equal(fair.action, "accept");
 });
 
 test("a base kit uses the base buy, not the headline", () => {
@@ -136,7 +141,46 @@ test("another of our bots can only complete the exact move", () => {
     theirPure: { refined: 5 },
     moves: [{ id: 5, role: "receive", from: "76561198000000002", to: "76561198000000001", kind: "pure", sku: "", count: 0, ref: 3 }],
   }));
-  assert.equal(extra.reason, "BOT_OFFER");
+  assert.equal(extra.action, "accept");
+  assert.equal(extra.reason, "MOVE_PURE");
+  const short = gate.review(offer({
+    partner: "76561198000000002",
+    theirPure: { refined: 1 },
+    moves: [{ id: 6, role: "receive", from: "76561198000000002", to: "76561198000000001", kind: "pure", sku: "", count: 0, ref: 3 }],
+  }));
+  assert.equal(short.reason, "BOT_OFFER");
+});
+
+test("a stock move is accepted when only the sku flags differ", () => {
+  const move = {
+    id: 4,
+    role: "receive",
+    from: "76561198000000002",
+    to: "76561198000000001",
+    kind: "stock",
+    sku: "16310;15;w2;pk310",
+    count: 1,
+    ref: 0,
+  };
+  const good = gate.review(offer({
+    partner: "76561198000000002",
+    theirGoods: [{ sku: "16310;15;w2;pk310;festive", assetid: "9", sheen: null, effect: null }],
+    moves: [move],
+  }));
+  assert.equal(good.reason, "MOVE_STOCK");
+  const wrong = gate.review(offer({
+    partner: "76561198000000002",
+    theirGoods: [{ sku: "6526;6", assetid: "9", sheen: null, effect: null }],
+    moves: [move],
+  }));
+  assert.equal(wrong.reason, "BOT_OFFER");
+  const unnamed = gate.review(offer({
+    partner: "76561198000000007",
+    ourBots: ["76561198000000001"],
+    theirGoods: [{ sku: "16310;15;w2;pk310;ks-1", assetid: "9", sheen: null, effect: null }],
+    moves: [{ id: 8, role: "receive", from: "76561198000000007", to: "76561198000000001", kind: "stock", sku: "16310;15;w2", count: 1, ref: 0 }],
+  }));
+  assert.equal(unnamed.reason, "MOVE_STOCK");
 });
 
 test("keys are worthless until we know the key price, and payment never rounds up", () => {
@@ -247,7 +291,7 @@ test("a sheen without its effect is declined, not bought as the base or the head
   assert.equal(result.reason, "UNPRICED_BUY");
 });
 
-test("two combos are added up, and one unknown combo declines the whole offer", () => {
+test("two priced combos are added, and a half-identified combo declines the offer", () => {
   const over = gate.review(offer({
     theirGoods: [
       { sku: SKU, assetid: "1", sheen: 7, effect: 2005 },
@@ -273,10 +317,19 @@ test("two combos are added up, and one unknown combo declines the whole offer", 
     ourPure: { refined: 20 },
   }));
   assert.equal(cheap.action, "accept");
-  const bad = gate.review(offer({
+  const unlisted = gate.review(offer({
     theirGoods: [
       { sku: SKU, assetid: "1", sheen: 7, effect: 2005 },
       { sku: SKU, assetid: "2", sheen: 1, effect: 2003 },
+    ],
+    ourPure: { refined: 30 },
+  }));
+  assert.equal(unlisted.action, "counter");
+  assert.equal(unlisted.ourPayScrap, gate.toScrap(10));
+  const bad = gate.review(offer({
+    theirGoods: [
+      { sku: SKU, assetid: "1", sheen: 7, effect: 2005 },
+      { sku: SKU, assetid: "2", sheen: 1, effect: null },
     ],
     ourPure: { refined: 26 },
   }));
@@ -349,4 +402,37 @@ test("paying less than a buy, or more than a sell, is accepted and never counter
   const lowball = gate.review(offer(Object.assign({ ourGoods: [item], theirPure: { keys: 2 } }, common)));
   assert.equal(lowball.action, "counter");
   assert.equal(lowball.pay.their.keys, 5);
+});
+
+test("hypno-beam mandarin asked at 3 keys 38 ref is accepted, not countered up to 3 keys 42", () => {
+  const key = 62;
+  const sheet = 3 * key + 42;
+  const row = {
+    sku: SKU,
+    name: "Professional Killstreak Bushwacka Kit",
+    killstreak: true,
+    baseBuyRef: 2 * key,
+    buy: { ref: sheet },
+    combos: [{ effect: "Hypno Beam", sheen: "Mandarin", ref: sheet }],
+    sells: [],
+  };
+  const bargain = gate.review(offer({
+    listings: [row],
+    keyRef: key,
+    buyCap: 10 * key,
+    theirGoods: [{ sku: SKU, assetid: "1", sheen: 3, effect: 2008 }],
+    ourPure: { keys: 3, refined: 38 },
+  }));
+  assert.equal(bargain.action, "accept");
+  assert.equal(bargain.pay, undefined);
+  const greedy = gate.review(offer({
+    listings: [row],
+    keyRef: key,
+    buyCap: 10 * key,
+    theirGoods: [{ sku: SKU, assetid: "1", sheen: 3, effect: 2008 }],
+    ourPure: { keys: 3, refined: 50 },
+  }));
+  assert.equal(greedy.action, "counter");
+  assert.equal(greedy.pay.our.keys, 3);
+  assert.ok(greedy.pay.our.refined <= 42);
 });

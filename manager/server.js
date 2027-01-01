@@ -2,7 +2,7 @@
 
 const http = require("http");
 const { WebSocketServer } = require("ws");
-const { plan, stampScore } = require("./lib/plan");
+const { plan, stampScore, slotCost } = require("./lib/plan");
 const { chooseMoves } = require("./lib/moves");
 const { reviewOffer } = require("./lib/antiloop");
 const { onBuy, onSell } = require("./lib/cost");
@@ -93,6 +93,28 @@ function createApp(store, opts) {
     await store.upsertPrice(stamped);
     const saved = await store.plan();
     if (!saved || !saved.body) return { stored: true, pushed: false };
+    if (item.killstreak) {
+      let removed = false;
+      for (const bot of saved.body.bots || []) {
+        const next = [];
+        for (const listing of bot.listings || []) {
+          if (listing.sku === item.sku) {
+            removed = true;
+            continue;
+          }
+          next.push(listing);
+        }
+        if (next.length !== (bot.listings || []).length) {
+          bot.listings = next;
+          bot.slotsUsed = next.reduce((sum, listing) => sum + (Number(listing.slots) || slotCost(listing)), 0);
+        }
+      }
+      if (removed) {
+        await store.patchPlan(saved.body);
+        for (const bot of saved.body.bots || []) await pushSync(bot.steamid);
+      }
+      return { stored: true, pushed: false, killstreak: "off" };
+    }
     const keyRef = Number(item.keyRef) || Number(saved.body.keyRef) || 0;
     if (Number(item.keyRef) > 0) saved.body.keyRef = keyRef;
     let owner = "";

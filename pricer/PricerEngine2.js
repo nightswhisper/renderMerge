@@ -26,11 +26,13 @@ function killstreakQuote(info, result) {
         keys: row.keys,
         metal: row.metal,
     });
+    const premiumBuys = buys.filter((row) => row.isPremium);
+    const premiumSells = sells.filter((row) => row.isPremium);
     const baseBuy = result && result.priced && result.priced.buy && result.priced.buy.base;
     const baseSell = result && result.priced && result.priced.sell && result.priced.sell.base;
     const baseBuyRef = baseBuy ? refPair(baseBuy, keyRef) : 0;
     const baseSellRef = baseSell ? refPair(baseSell, keyRef) : 0;
-    const buyRef = buys.reduce((top, row) => Math.max(top, refPair(row, keyRef)), baseBuyRef);
+    const buyRef = premiumBuys.reduce((top, row) => Math.max(top, refPair(row, keyRef)), baseBuyRef);
     return {
         sku: info.sku,
         name: info.HashName || info.itemName || info.sku,
@@ -40,8 +42,8 @@ function killstreakQuote(info, result) {
         sellRef: baseSellRef,
         baseBuyRef,
         baseSellRef,
-        combos: buys.map(asRef),
-        sellCombos: sells.map(asRef),
+        combos: premiumBuys.map(asRef),
+        sellCombos: premiumSells.map(asRef),
     };
 }
 

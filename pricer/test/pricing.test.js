@@ -630,7 +630,9 @@ test("one buyer cannot dominate daily buy consensus by posting many listings", (
 });
 
 test("legacy historical clusters give each SteamID one vote", () => {
-  const days = ["2026-11-25", "2026-11-30"];
+  const recent = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+  const earlier = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const days = [earlier, recent];
   const groups = [
     ...Array.from({ length: 20 }, (_, i) => ({ ref: 100, steamid: "seller-spam", days, listing_id: "spam-" + i })),
     { ref: 110, steamid: "seller-B", days, listing_id: "b" },

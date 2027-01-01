@@ -1,4 +1,6 @@
-// The 49 professional killstreak combos. Every one gets a stored trade price.
+// The 49 professional killstreak combos. Almost all of them share one base
+// price. A combo is stored above that base only when the tier is actually
+// premium (see price.js) and the market pays more than a key above base.
 const EFFECTS = [
   "Fire Horns",
   "Tornado",

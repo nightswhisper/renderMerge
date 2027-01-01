@@ -136,9 +136,12 @@ function buyScrap(listing, sheen, effect) {
   if (sheen == null && effect == null) {
     return listing.baseBuyRef > 0 ? toScrap(listing.baseBuyRef) : null;
   }
+  // Half a combo is not the base and not the headline.
+  if (sheen == null || effect == null) return null;
   const combo = (listing.combos || []).find((row) => samePair(row, sheen, effect));
-  if (!combo) return null;
-  return toScrap(combo.ref);
+  if (combo) return toScrap(combo.ref);
+  // Not a priced premium. Pay the any-combo base, never the headline.
+  return listing.baseBuyRef > 0 ? toScrap(listing.baseBuyRef) : null;
 }
 
 function sellScrap(listing, sheen, effect) {
@@ -199,26 +202,48 @@ function goodsOk(goods) {
   return true;
 }
 
+function skuDef(sku) {
+  const head = String(sku || "").split(";")[0];
+  return /^\d+$/.test(head) ? head : "";
+}
+
+function sameStockItem(got, want) {
+  const left = String(got || "");
+  const right = String(want || "");
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const def = skuDef(left);
+  return def !== "" && def === skuDef(right);
+}
+
 function reviewMove(input, ourBots) {
-  if (!ourBots.has(input.partner)) return null;
+  const partners = new Set([...(ourBots || [])].map((id) => String(id)));
+  for (const row of input.moves || []) {
+    if (row && row.from) partners.add(String(row.from));
+    if (row && row.to) partners.add(String(row.to));
+  }
+  if (!partners.has(String(input.partner || ""))) return null;
   const mine = (input.moves || []).filter((row) =>
-    row && row.role === "receive" && row.to === input.me && row.from === input.partner
+    row && row.role === "receive" && String(row.to) === String(input.me) && String(row.from) === String(input.partner)
   );
+  const goods = input.theirGoods || [];
+  const noOurs = (input.ourGoods || []).length === 0 && emptyPure(input.ourPure);
   for (const move of mine) {
     if (move.kind === "stock") {
       const count = Number(move.count) || 0;
-      const goods = input.theirGoods || [];
-      const same = goods.length === count && count > 0 && goods.every((item) => item.sku === move.sku);
-      if (same && (input.ourGoods || []).length === 0 && emptyPure(input.ourPure) && emptyPure(input.theirPure)) {
+      // Inventory keys and offer SKUs drop different flags. Same defindex is the same item.
+      const same = noOurs && emptyPure(input.theirPure) && goods.length === count && count > 0
+        && goods.every((item) => sameStockItem(item.sku, move.sku));
+      if (same) {
         return { action: "accept", reason: "MOVE_STOCK", checks: [], report: [], ourPayScrap: 0, theirPayScrap: 0, moveId: move.id };
       }
     }
     if (move.kind === "pure") {
       const owed = toScrap(move.ref);
       const paid = pureScrap(input.theirPure, toScrap(input.keyRef));
-      if ((input.ourGoods || []).length === 0 && (input.theirGoods || []).length === 0
-        && emptyPure(input.ourPure) && owed > 0 && paid === owed) {
-        return { action: "accept", reason: "MOVE_PURE", checks: [], report: [], ourPayScrap: 0, theirPayScrap: owed, moveId: move.id };
+      // Extra pure still finishes the move. A short payment does not.
+      if (noOurs && goods.length === 0 && owed > 0 && paid + 1 >= owed) {
+        return { action: "accept", reason: "MOVE_PURE", checks: [], report: [], ourPayScrap: 0, theirPayScrap: paid, moveId: move.id };
       }
     }
   }
@@ -229,7 +254,8 @@ function review(input) {
   const blacklist = new Set(input.blacklist || []);
   const ourBots = new Set(input.ourBots || []);
   if (!input || !input.partner) return decline("NO_PARTNER");
-  if (ourBots.has(input.partner)) return reviewMove(input, ourBots);
+  const moved = reviewMove(input, ourBots);
+  if (moved) return moved;
   if (blacklist.has(input.partner)) return decline("BLACKLIST");
   if (!goodsOk(input.ourGoods) || !goodsOk(input.theirGoods)) return decline("BAD_ITEMS");
 
@@ -307,6 +333,23 @@ function review(input) {
     actual,
   };
   if (result.action === "counter") {
+    const askedUs = pureScrap(input.ourPure, keyScrap);
+    const offeredThem = pureScrap(input.theirPure, keyScrap);
+    // A counter that pays more than they asked, or that asks them to pay less
+    // than they already offered, is a worse deal. Take the one they sent.
+    if ((result.ourPayScrap > 0 && askedUs > 0 && result.ourPayScrap > askedUs)
+      || (result.theirPayScrap > 0 && offeredThem > result.theirPayScrap)) {
+      return {
+        action: "accept",
+        reason: "PRICE_OK",
+        checks,
+        report,
+        ourPayScrap: result.ourPayScrap,
+        theirPayScrap: result.theirPayScrap,
+        fair,
+        actual,
+      };
+    }
     const pay = splitPayment(result.ourPayScrap, keyScrap);
     result.pay = {
       our: Object.assign({ keys: result.ourPayScrap ? pay.keys : 0 }, metalCounts(result.ourPayScrap ? pay.metalScrap : 0)),
@@ -374,6 +417,7 @@ module.exports = {
   readCombo,
   buyScrap,
   sellScrap,
+  pureScrap,
   review,
   afterManager,
   floorBuy,

@@ -118,7 +118,7 @@ function plan(input) {
 
   for (const item of items) item.payRef = affordableBuy(item, buyCap);
 
-  const profitableBuys = items.filter((item) => item.payRef > 0 && item.score > 0);
+  const profitableBuys = items.filter((item) => !item.killstreak && item.payRef > 0 && item.score > 0);
   assignBands(bots, profitableBuys.map((item) => item.payRef));
 
   function placeOn(bot, listing) {
@@ -153,7 +153,7 @@ function plan(input) {
   const placed = new Set();
 
   const ownedFirst = items
-    .filter((item) => item.owned > 0 && item.sellRef > 0)
+    .filter((item) => !item.killstreak && item.owned > 0 && item.sellRef > 0)
     .sort((a, b) => b.sellRef - a.sellRef);
   for (const item of ownedFirst) {
     const bank = item.payRef > 0 && item.score > 0;
@@ -178,7 +178,7 @@ function plan(input) {
   }
 
   const ranked = items
-    .filter((item) => !placed.has(item.sku) && item.payRef > 0 && item.score > 0)
+    .filter((item) => !item.killstreak && !placed.has(item.sku) && item.payRef > 0 && item.score > 0)
     .sort((a, b) => b.score - a.score || a.payRef - b.payRef);
   for (const item of ranked) {
     const listing = {
@@ -198,13 +198,15 @@ function plan(input) {
     .map((item) => ({
       sku: item.sku,
       name: item.name,
-      reason: item.owned > 0 && !(item.sellRef > 0)
-        ? "Held, but no sell price."
-        : item.buyRef > buyCap + 0.001
-          ? "Buy is over 20% of all pure."
-          : !(item.score > 0)
-            ? "Not profitable."
-            : "No free slot.",
+      reason: item.killstreak
+        ? "Killstreak listings are off."
+        : item.owned > 0 && !(item.sellRef > 0)
+          ? "Held, but no sell price."
+          : item.buyRef > buyCap + 0.001
+            ? "Buy is over 20% of all pure."
+            : !(item.score > 0)
+              ? "Not profitable."
+              : "No free slot.",
     }));
 
   return {
