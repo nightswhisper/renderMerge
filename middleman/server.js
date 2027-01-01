@@ -157,7 +157,8 @@ async function save(sku, entry) {
     }
     const add = [];
     const kept = new Map();
-    for (const [key, l] of entry.listings) {
+    for (const [key, raw] of entry.listings) {
+      const l = forStorage(raw);
       const match = unused.get(sameAs(l));
       if (match && match.length) {
         const stored = match.shift(); // already stored
@@ -276,6 +277,38 @@ function slim(l) {
   };
 }
 
+// Snapshot JSON is much fatter than what the pricer reads (profiles, images).
+// Store the same shape the socket already stores, so a refresh does not upload it again.
+function forStorage(l) {
+  if (!l || typeof l !== "object") return l;
+  if (l.listedAt != null || l.value || l.tradeOffersPreferred != null || l.buyoutOnly != null) return slim(l);
+  const item = l.item || {};
+  const attributes = (Array.isArray(item.attributes) ? item.attributes : [])
+    .filter((a) => a && a.defindex != null)
+    .map(({ defindex, float_value, value }) => ({
+      defindex, float_value, value: typeof value === "object" ? undefined : value,
+    }));
+  return {
+    id: l.id,
+    steamid: l.steamid,
+    intent: l.intent,
+    currencies: l.currencies,
+    details: l.details || l.description,
+    offers: l.offers,
+    buyout: l.buyout,
+    price: l.price,
+    timestamp: l.timestamp,
+    bump: l.bump,
+    item: {
+      id: item.id,
+      defindex: item.defindex,
+      name: item.name,
+      quality: item.quality && item.quality.id !== undefined ? item.quality.id : item.quality,
+      attributes: attributes.length ? attributes : undefined,
+    },
+  };
+}
+
 function queue(listing, gone) {
   const sku = skuOf(listing && listing.item);
   if (!sku || !tracked.has(sku)) return;
@@ -362,8 +395,13 @@ async function fetchSnapshot(sku, appid) {
 }
 
 let refreshing = false;
+let lastRefreshAt = 0;
 
 async function refreshOne() {
+  // The socket already applies live changes. A full re-fetch is only a safety net,
+  // so do it slowly while the socket is up. That re-upload was a large share of egress.
+  const wsOpen = ws && ws.readyState === WebSocket.OPEN;
+  if (wsOpen && Date.now() - lastRefreshAt < 10 * 60 * 1000) return;
   if (refreshing || !BPTF_TOKEN || Date.now() - lastNewItemAt < IDLE_BEFORE_REFRESH_MS) return;
   pruneSeeds();
   if (seedTimestamps.length >= SEEDS_PER_MINUTE) return;
@@ -385,6 +423,7 @@ async function refreshOne() {
       listings: listingsToMap(body.listings),
     });
     console.log("[REFRESH OK]", sku, "listings:", body.listings.length);
+    lastRefreshAt = Date.now();
   } catch (err) {
     console.log("[REFRESH FAIL]", sku, err.message);
     // send it to the back of the queue so one bad item cannot block the rest

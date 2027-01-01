@@ -202,10 +202,17 @@ async function loadHistory(sku) {
     }
 }
 
+const rememberedListings = new Map();
+
 async function logListings(itemId, sku, listings) {
     if (!listings || !listings.length) return;
 
     const seenAt = new Date();
+    const now = seenAt.getTime();
+    // A stable listing is still the same price if we remember it. Rewriting it
+    // every pass was most of the outbound traffic and does not change the price:
+    // persistence only needs 3 sightings spread over 11 hours.
+    const KEEP_MS = 4 * 60 * 60 * 1000;
     const rows = [];
     for (const row of listings) {
         const steamid = row.steamid ? String(row.steamid) : null;
@@ -215,12 +222,16 @@ async function logListings(itemId, sku, listings) {
         const listingId = row.listing_id || ("syn:" + createHash("sha1")
             .update([sku, steamid, row.intent, Math.round(Number(row.price_ref) * 9)].join("|"))
             .digest("hex"));
+        const ref = Number(row.price_ref);
+        const prev = rememberedListings.get(listingId);
+        if (prev && prev.intent === row.intent && Math.abs(prev.ref - ref) < 0.001 && now - prev.at < KEEP_MS) continue;
         rows.push([
-            listingId, itemId, sku, row.intent, row.price_ref,
+            listingId, itemId, sku, row.intent, ref,
             row.keys_part || 0, row.metal_part || 0, steamid,
             seenAt, seenAt, seenAt, 1,
         ]);
     }
+    if (!rows.length) return;
 
     // Batch upserts instead of issuing one round trip per listing. A snapshot can contain
     // many orders; batching keeps history collection from slowing the pricing loop.
@@ -245,6 +256,9 @@ async function logListings(itemId, sku, listings) {
                 seen_count = seen_count + 1`,
             [batch]
         );
+        for (const written of batch) {
+            rememberedListings.set(written[0], { intent: written[3], ref: Number(written[4]), at: now });
+        }
     }
 }
 
