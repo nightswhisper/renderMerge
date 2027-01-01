@@ -16,16 +16,11 @@ function scoreOf(item) {
   return Number(item.score) || 0;
 }
 
-// The scorer's score is expected ref profit per day. It is 0 when the book
-// has not completed a round trip yet, even if the spread is real. A margin
-// of at least 1 ref (the scorer's own quiet-item bar) still gets a tiny rank
-// so empty slots fill, always under any item that has actually traded.
+// The scorer's score is expected ref profit per day: spread after a scrap of
+// competition, times how often both sides actually trade, times how many
+// independent traders support the price. A wide spread with no trades is 0.
 function listingScore(row) {
-  const proven = Number(row && row.score) || 0;
-  if (proven > 0) return proven;
-  const margin = Number(row && row.marginRef);
-  if (margin >= 1) return margin / 1e6;
-  return 0;
+  return Number(row && row.score) || 0;
 }
 
 function stampScore(item, row) {
