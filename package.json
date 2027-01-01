@@ -5,9 +5,11 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test pricer/test/*.js manager/test/core.test.js"
+    "test": "node --test pricer/test/*.js scorer/book.test.js manager/test/core.test.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "axios": "^1.13.2",
     "express": "^4.21.0",
